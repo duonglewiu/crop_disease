@@ -82,6 +82,7 @@ desktop/release/
 *.sqlite3
 *.db
 chroma_data/
+chroma_db/
 server/chroma_db/
 data/sqlite/*.db
 !data/sqlite/*.sql

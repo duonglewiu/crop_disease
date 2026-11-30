@@ -49,9 +49,23 @@ def resolve_llm_model_name() -> str:
 
 
 def get_chat_model(temperature: float = 0.2) -> BaseChatModel:
-    """Khởi tạo LangChain BaseChatModel (Gemini hoặc OpenAI)."""
+    """Khởi tạo LangChain BaseChatModel (OpenRouter / OpenAI / Google Gemini)."""
     provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
     model_name = resolve_llm_model_name()
+
+    if provider == "openrouter":
+        if not settings.OPENROUTER_API_KEY:
+            raise ValueError("Thiếu OPENROUTER_API_KEY trong cấu hình môi trường.")
+        return ChatOpenAI(
+            model=model_name,
+            api_key=settings.OPENROUTER_API_KEY,
+            base_url=settings.OPENROUTER_BASE_URL,
+            temperature=temperature,
+            default_headers={
+                "HTTP-Referer": settings.OPENROUTER_SITE_URL,
+                "X-Title": settings.OPENROUTER_APP_NAME,
+            },
+        )
 
     if provider == "openai":
         if not settings.OPENAI_API_KEY:

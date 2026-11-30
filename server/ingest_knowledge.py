@@ -26,6 +26,7 @@ from langchain_text_splitters import (
     RecursiveCharacterTextSplitter,
 )
 
+from app.core.config import settings
 from app.rag.chroma_store import chroma_manager, normalize_crop_scope
 
 
@@ -268,7 +269,7 @@ def ingest_data() -> Dict[str, Any]:
 
     total = chroma_manager.reset_and_add_documents(docs)
     print(
-        f" Đã nhúng vector (models/gemini-embedding-001) & lưu tổng cộng {total} chunks "
+        f" Đã nhúng vector ({settings.LLM_PROVIDER} | {settings.EMBEDDING_MODEL_NAME}) & lưu tổng cộng {total} chunks "
         f"vào collection '{chroma_manager.collection_name}'."
     )
     return {

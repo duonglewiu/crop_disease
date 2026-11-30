@@ -31,6 +31,16 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "google_gemini")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
+    OPENROUTER_BASE_URL: str = os.getenv(
+        "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+    )
+    OPENROUTER_SITE_URL: str = os.getenv(
+        "OPENROUTER_SITE_URL", "https://github.com/duonglewiu/crop_disease"
+    )
+    OPENROUTER_APP_NAME: str = os.getenv(
+        "OPENROUTER_APP_NAME", "AgroScan AI - Crop Disease Edge AI"
+    )
     LLM_MODEL: str = os.getenv("LLM_MODEL", "gemini-3.8-flash")
 
     # SQLite lưu lịch sử hội thoại Chatbot (SQLChatMessageHistory)

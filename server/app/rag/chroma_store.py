@@ -4,7 +4,9 @@ và Cross-Encoder Reranking (FlashRank ONNX) 100% trên nền tảng LangChain.
 """
 
 import os
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from flashrank import Ranker  # noqa: F401 - Cần thiết cho model_rebuild của Pydantic v2
@@ -82,8 +84,27 @@ def normalize_crop_scope(raw_crop: Optional[str]) -> Optional[str]:
 
 
 def build_langchain_embeddings() -> Embeddings:
-    """Khởi tạo Embedding Model chính thức thông qua LangChain."""
+    """Khởi tạo Embedding Model chính thức thông qua LangChain (OpenRouter / OpenAI / Google Gemini)."""
     provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
+
+    if provider == "openrouter":
+        if not settings.OPENROUTER_API_KEY:
+            raise ValueError(
+                "Thiếu OPENROUTER_API_KEY trong cấu hình môi trường cho OpenRouter Embeddings."
+            )
+        emb_model = (settings.EMBEDDING_MODEL_NAME or "openai/text-embedding-3-small").strip()
+        if emb_model.startswith("models/"):
+            emb_model = "openai/text-embedding-3-small"
+        return OpenAIEmbeddings(
+            model=emb_model,
+            api_key=settings.OPENROUTER_API_KEY,
+            base_url=settings.OPENROUTER_BASE_URL,
+            check_embedding_ctx_length=False,
+            default_headers={
+                "HTTP-Referer": settings.OPENROUTER_SITE_URL,
+                "X-Title": settings.OPENROUTER_APP_NAME,
+            },
+        )
 
     if provider == "openai":
         if not settings.OPENAI_API_KEY:
@@ -166,13 +187,28 @@ class HybridFlashrankRetriever(BaseRetriever):
         return reranked[: self.top_k]
 
 
+def _resolve_safe_chroma_dir(raw_dir: str) -> str:
+    """
+    HNSW backend của ChromaDB trên Windows gặp lỗi `Error loading hnsw index` khi đường dẫn
+    chứa ký tự Unicode tiếng Việt (vd: `Đồ án tốt nghiệp`).
+    Tự động chuyển sang thư mục ASCII bền vững trên Windows; Docker Linux (`/app/chroma_db`) giữ nguyên.
+    """
+    abs_dir = os.path.abspath(raw_dir)
+    if os.name == "nt" and not abs_dir.isascii():
+        ascii_home = os.path.abspath(str(Path.home()))
+        if ascii_home.isascii():
+            return os.path.join(ascii_home, ".agroscan_chroma_db")
+        return os.path.join(tempfile.gettempdir(), "agroscan_chroma_db")
+    return abs_dir
+
+
 class ChromaStoreManager:
     """
     Quản lý LangChain Chroma VectorStore & Scoped Hybrid Reranking Retriever.
     """
 
     def __init__(self) -> None:
-        self.persist_directory = os.path.abspath(settings.CHROMA_PERSIST_DIR)
+        self.persist_directory = _resolve_safe_chroma_dir(settings.CHROMA_PERSIST_DIR)
         self.collection_name = settings.CHROMA_COLLECTION_NAME
         os.makedirs(self.persist_directory, exist_ok=True)
 
@@ -196,28 +232,38 @@ class ChromaStoreManager:
         return self._vectorstore
 
     def reset_and_add_documents(
-        self, documents: List[Document], batch_size: int = 80
+        self, documents: List[Document], batch_size: Optional[int] = None
     ) -> int:
         """
         Xóa dữ liệu cũ và nạp danh sách LangChain Document chuẩn kèm `crop_scope`, `pest_type`, `source_url`.
-        Chia lô tự động (batching <= 80 chunks/lô phù hợp hạn mức 100 RPM của Gemini Free Tier)
-        kèm cơ chế tự động chờ khi chạm giới hạn tốc độ (HTTP 429).
+        Kiểm tra kết nối Embedding API trước khi xóa collection cũ để không bao giờ làm mất dữ liệu khi mất mạng.
         """
+        if not documents:
+            return 0
+
+        provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
+        effective_batch = batch_size or (150 if provider in ("openrouter", "openai") else 80)
+        pace_sec = 0.2 if provider in ("openrouter", "openai") else 1.0
+
+        # Xác thực Embedding API hoạt động trước khi xóa collection hiện có
+        emb = self.embedding_fn
+        emb.embed_query("ping")
+
         try:
             self.vectorstore.delete_collection()
         except Exception:
             pass
         self._vectorstore = Chroma(
             collection_name=self.collection_name,
-            embedding_function=self.embedding_fn,
+            embedding_function=emb,
             persist_directory=self.persist_directory,
             collection_metadata={
-                "description": "Kho tri thức nông học phân vùng chuẩn LangChain + Gemini Embedding"
+                "description": "Kho tri thức nông học phân vùng chuẩn LangChain"
             },
         )
         total_docs = len(documents)
-        for start_idx in range(0, total_docs, batch_size):
-            batch_docs = documents[start_idx : start_idx + batch_size]
+        for start_idx in range(0, total_docs, effective_batch):
+            batch_docs = documents[start_idx : start_idx + effective_batch]
             end_idx = start_idx + len(batch_docs)
             batch_ids = [
                 f"langchain_chunk_{i}" for i in range(start_idx, end_idx)
@@ -239,14 +285,14 @@ class ChromaStoreManager:
                     ) and attempt < 4:
                         wait_sec = 25 * (attempt + 1)
                         print(
-                            f"  [Rate Limit Free Tier] Tạm nghỉ {wait_sec}s trước khi nhúng tiếp lô {start_idx}..{end_idx}...",
+                            f"  [Rate Limit] Tạm nghỉ {wait_sec}s trước khi nhúng tiếp lô {start_idx}..{end_idx}...",
                             flush=True,
                         )
                         time.sleep(wait_sec)
                     else:
                         raise
             if end_idx < total_docs:
-                time.sleep(1.0)
+                time.sleep(pace_sec)
         return total_docs
 
     def get_all_documents(self, allowed_scopes: Optional[List[str]] = None) -> List[Document]:
@@ -333,9 +379,9 @@ class ChromaStoreManager:
 
     def get_count(self) -> int:
         try:
-            raw = self.vectorstore.get(include=[])
-            return len(raw.get("ids") or [])
-        except Exception:
+            return int(self.vectorstore._collection.count())
+        except Exception as exc:
+            print(f"[ChromaStore Warning] get_count() failed: {exc}", flush=True)
             return 0
 
 
