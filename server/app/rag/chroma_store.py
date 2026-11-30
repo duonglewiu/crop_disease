@@ -1,86 +1,342 @@
+"""
+Quản lý VectorStore ChromaDB, Scoped Hybrid Search (Chroma Dense + BM25 Sparse theo `crop_scope`)
+và Cross-Encoder Reranking (FlashRank ONNX) 100% trên nền tảng LangChain.
+"""
+
 import os
-import hashlib
-import numpy as np
-from typing import List, Dict, Any
-import chromadb
-from chromadb.api.types import EmbeddingFunction
+import time
+from typing import Any, Dict, List, Optional
+
+from flashrank import Ranker  # noqa: F401 - Cần thiết cho model_rebuild của Pydantic v2
+from langchain_chroma import Chroma
+from langchain_community.document_compressors.flashrank_rerank import FlashrankRerank
+from langchain_community.retrievers import BM25Retriever
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from langchain_core.retrievers import BaseRetriever
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_openai import OpenAIEmbeddings
+from pydantic import ConfigDict
+
 from app.core.config import settings
 
-class ResilientEmbeddingFunction(EmbeddingFunction):
-    """
-    Embedding function thông minh:
-    Tạo vector 384 chiều từ từ khóa tài liệu, chuẩn hóa L2.
-    Đảm bảo Vector DB hoạt động mượt mà trong mọi môi trường.
-    """
-    def __init__(self, dim: int = 384):
-        self.dim = dim
+FlashrankRerank.model_rebuild()
 
-    def name(self) -> str:
-        return "resilient_hashing_embedding"
+# Ánh xạ tên thư mục hoặc tên loài cây tiếng Việt/Anh về khóa `crop_scope` chuẩn hóa
+_CROP_SCOPE_ALIASES = {
+    "general": "general",
+    "chung": "general",
+    "shared": "general",
+    "common": "general",
+    "healthy": "general",
+    "potato": "potato",
+    "khoai_tay": "potato",
+    "khoai tay": "potato",
+    "tomato": "tomato",
+    "ca_chua": "tomato",
+    "ca chua": "tomato",
+    "corn": "corn",
+    "maize": "corn",
+    "ngo": "corn",
+    "bap": "corn",
+    "grape": "grape",
+    "nho": "grape",
+    "apple": "apple",
+    "tao": "apple",
+    "pepper": "pepper",
+    "peppers": "pepper",
+    "ot": "pepper",
+    "ot_chuong": "pepper",
+    "blueberry": "blueberry",
+    "viet_quat": "blueberry",
+    "cherry": "cherry",
+    "anh_dao": "cherry",
+    "orange": "orange",
+    "citrus": "orange",
+    "cam": "orange",
+    "co_mui": "orange",
+    "peach": "peach",
+    "dao": "peach",
+    "raspberry": "raspberry",
+    "caneberries": "raspberry",
+    "mam_xoi": "raspberry",
+    "soybean": "soybean",
+    "dau_tuong": "soybean",
+    "dau_nanh": "soybean",
+    "squash": "squash",
+    "cucurbits": "squash",
+    "bau_bi": "squash",
+    "strawberry": "strawberry",
+    "dau_tay": "strawberry",
+}
 
-    def __call__(self, input: List[str]) -> List[List[float]]:
-        embeddings = []
-        for text in input:
-            vec = np.zeros(self.dim, dtype=np.float32)
-            words = text.lower().replace("#", " ").replace("-", " ").replace("*", " ").split()
-            for word in words:
-                h = int(hashlib.md5(word.encode('utf-8')).hexdigest(), 16)
-                idx = h % self.dim
-                vec[idx] += 1.0
-            
-            norm = np.linalg.norm(vec)
-            if norm > 0:
-                vec = vec / norm
-            embeddings.append(vec.tolist())
-        return embeddings
+
+def normalize_crop_scope(raw_crop: Optional[str]) -> Optional[str]:
+    if not raw_crop:
+        return None
+    cleaned = raw_crop.strip().lower().replace("-", "_")
+    if "___" in cleaned:
+        cleaned = cleaned.split("___")[0]
+    return _CROP_SCOPE_ALIASES.get(cleaned, cleaned if cleaned else None)
+
+
+def build_langchain_embeddings() -> Embeddings:
+    """Khởi tạo Embedding Model chính thức thông qua LangChain."""
+    provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
+
+    if provider == "openai":
+        if not settings.OPENAI_API_KEY:
+            raise ValueError(
+                "Thiếu OPENAI_API_KEY trong cấu hình môi trường cho OpenAIEmbeddings."
+            )
+        emb_model = (
+            settings.EMBEDDING_MODEL_NAME
+            if "text-embedding" in settings.EMBEDDING_MODEL_NAME
+            else "text-embedding-3-small"
+        )
+        return OpenAIEmbeddings(
+            model=emb_model,
+            api_key=settings.OPENAI_API_KEY,
+        )
+
+    if not settings.GEMINI_API_KEY:
+        raise ValueError(
+            "Thiếu GEMINI_API_KEY trong cấu hình môi trường cho GoogleGenerativeAIEmbeddings."
+        )
+    emb_model = settings.EMBEDDING_MODEL_NAME
+    if not emb_model.startswith("models/"):
+        emb_model = "models/gemini-embedding-001"
+    return GoogleGenerativeAIEmbeddings(
+        model=emb_model,
+        google_api_key=settings.GEMINI_API_KEY,
+    )
+
+
+class HybridFlashrankRetriever(BaseRetriever):
+    """
+    LangChain BaseRetriever chuẩn kết hợp:
+    1. Scoped Dense Semantic Search từ `langchain_chroma.Chroma` (`crop_scope IN [crop, 'general']`)
+    2. Scoped Sparse Lexical Search từ `langchain_community.retrievers.BM25Retriever`
+    3. Cross-Encoder Reranking từ `FlashrankRerank` (`ms-marco-MultiBERT-L-12` ONNX)
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    vector_retriever: BaseRetriever
+    bm25_retriever: Optional[BM25Retriever] = None
+    reranker: FlashrankRerank
+    top_k: int = 3
+
+    def _get_relevant_documents(
+        self,
+        query: str,
+        *,
+        run_manager: CallbackManagerForRetrieverRun,
+    ) -> List[Document]:
+        dense_docs = self.vector_retriever.invoke(
+            query, config={"callbacks": run_manager.get_child()}
+        )
+        sparse_docs = (
+            self.bm25_retriever.invoke(
+                query, config={"callbacks": run_manager.get_child()}
+            )
+            if self.bm25_retriever is not None
+            else []
+        )
+
+        merged: List[Document] = []
+        seen_contents = set()
+        for doc in dense_docs + sparse_docs:
+            key = doc.page_content.strip()
+            if key and key not in seen_contents:
+                seen_contents.add(key)
+                merged.append(doc)
+
+        if not merged:
+            return []
+
+        reranked = list(
+            self.reranker.compress_documents(
+                documents=merged,
+                query=query,
+                callbacks=run_manager.get_child(),
+            )
+        )
+        return reranked[: self.top_k]
+
 
 class ChromaStoreManager:
     """
-    Quản lý Vector Database ChromaDB cho lưu trữ và truy xuất tài liệu nông học (RAG).
-    Phục vụ Task 4.1 trong Kế hoạch đồ án tốt nghiệp.
+    Quản lý LangChain Chroma VectorStore & Scoped Hybrid Reranking Retriever.
     """
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.persist_directory = os.path.abspath(settings.CHROMA_PERSIST_DIR)
         self.collection_name = settings.CHROMA_COLLECTION_NAME
         os.makedirs(self.persist_directory, exist_ok=True)
-        
-        self.embedding_fn = ResilientEmbeddingFunction(dim=384)
-        self.client = chromadb.PersistentClient(path=self.persist_directory)
-        self.collection = self.client.get_or_create_collection(
-            name=self.collection_name,
+
+        self._vectorstore: Optional[Chroma] = None
+
+    @property
+    def embedding_fn(self) -> Embeddings:
+        return build_langchain_embeddings()
+
+    @property
+    def vectorstore(self) -> Chroma:
+        if self._vectorstore is None:
+            self._vectorstore = Chroma(
+                collection_name=self.collection_name,
+                embedding_function=self.embedding_fn,
+                persist_directory=self.persist_directory,
+                collection_metadata={
+                    "description": "Kho tri thức nông học phân vùng chuẩn LangChain + Gemini Embedding"
+                },
+            )
+        return self._vectorstore
+
+    def reset_and_add_documents(
+        self, documents: List[Document], batch_size: int = 80
+    ) -> int:
+        """
+        Xóa dữ liệu cũ và nạp danh sách LangChain Document chuẩn kèm `crop_scope`, `pest_type`, `source_url`.
+        Chia lô tự động (batching <= 80 chunks/lô phù hợp hạn mức 100 RPM của Gemini Free Tier)
+        kèm cơ chế tự động chờ khi chạm giới hạn tốc độ (HTTP 429).
+        """
+        try:
+            self.vectorstore.delete_collection()
+        except Exception:
+            pass
+        self._vectorstore = Chroma(
+            collection_name=self.collection_name,
             embedding_function=self.embedding_fn,
-            metadata={"description": "Kho tài liệu phác đồ điều trị bệnh cây trồng"}
+            persist_directory=self.persist_directory,
+            collection_metadata={
+                "description": "Kho tri thức nông học phân vùng chuẩn LangChain + Gemini Embedding"
+            },
+        )
+        total_docs = len(documents)
+        for start_idx in range(0, total_docs, batch_size):
+            batch_docs = documents[start_idx : start_idx + batch_size]
+            end_idx = start_idx + len(batch_docs)
+            batch_ids = [
+                f"langchain_chunk_{i}" for i in range(start_idx, end_idx)
+            ]
+            for attempt in range(5):
+                try:
+                    self._vectorstore.add_documents(
+                        documents=batch_docs, ids=batch_ids
+                    )
+                    print(
+                        f"  [Embed] Đã nhúng thành công {end_idx}/{total_docs} chunks...",
+                        flush=True,
+                    )
+                    break
+                except Exception as exc:
+                    err_str = str(exc)
+                    if (
+                        "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                    ) and attempt < 4:
+                        wait_sec = 25 * (attempt + 1)
+                        print(
+                            f"  [Rate Limit Free Tier] Tạm nghỉ {wait_sec}s trước khi nhúng tiếp lô {start_idx}..{end_idx}...",
+                            flush=True,
+                        )
+                        time.sleep(wait_sec)
+                    else:
+                        raise
+            if end_idx < total_docs:
+                time.sleep(1.0)
+        return total_docs
+
+    def get_all_documents(self, allowed_scopes: Optional[List[str]] = None) -> List[Document]:
+        """Lấy Document trong Chroma (có lọc theo `allowed_scopes` nếu chỉ định) cho BM25."""
+        where_filter = (
+            {"crop_scope": {"$in": allowed_scopes}} if allowed_scopes else None
+        )
+        raw = self.vectorstore.get(
+            where=where_filter,
+            include=["documents", "metadatas"],
+        )
+        docs_list = raw.get("documents") or []
+        metas_list = raw.get("metadatas") or [{} for _ in docs_list]
+        return [
+            Document(page_content=text, metadata=meta or {})
+            for text, meta in zip(docs_list, metas_list)
+            if text
+        ]
+
+    def get_retriever(
+        self, top_k: int = 3, crop_filter: Optional[str] = None
+    ) -> BaseRetriever:
+        """
+        Trả về Scoped Hybrid Retriever:
+        - Nếu biết `crop_filter` (VD: `'Potato'`), tự động giới hạn không gian tìm kiếm trong
+          `crop_scope IN ['potato', 'general']` để loại bỏ hoàn toàn nhiễu từ các cây khác!
+        - Nếu không chỉ định loài cây, tìm trên toàn bộ kho tri thức.
+        """
+        scope = normalize_crop_scope(crop_filter)
+        allowed_scopes = (
+            list(dict.fromkeys([scope, "general"]))
+            if scope and scope != "general"
+            else None
         )
 
-    def add_documents(self, documents: List[str], metadatas: List[Dict[str, Any]], ids: List[str]):
-        """Thêm các đoạn văn bản (chunks) vào Vector Database"""
-        self.collection.upsert(
-            documents=documents,
-            metadatas=metadatas,
-            ids=ids
+        scoped_docs = self.get_all_documents(allowed_scopes=allowed_scopes)
+        # Fallback an toàn nếu kho cũ chưa có nhãn crop_scope
+        if not scoped_docs and allowed_scopes is not None:
+            allowed_scopes = None
+            scoped_docs = self.get_all_documents(allowed_scopes=None)
+
+        candidate_k = max(top_k * 2, 6)
+        search_kwargs: Dict[str, Any] = {
+            "k": min(candidate_k, max(len(scoped_docs), 1))
+        }
+        if allowed_scopes:
+            search_kwargs["filter"] = {"crop_scope": {"$in": allowed_scopes}}
+
+        vector_retriever = self.vectorstore.as_retriever(search_kwargs=search_kwargs)
+
+        bm25_retriever = None
+        if scoped_docs:
+            bm25_retriever = BM25Retriever.from_documents(
+                scoped_docs,
+                k=min(candidate_k, len(scoped_docs)),
+            )
+
+        reranker = FlashrankRerank(
+            model=settings.RERANKER_MODEL_NAME,
+            top_n=top_k,
+        )
+        return HybridFlashrankRetriever(
+            vector_retriever=vector_retriever,
+            bm25_retriever=bm25_retriever,
+            reranker=reranker,
+            top_k=top_k,
         )
 
-    def search_similar(self, query: str, n_results: int = 3) -> List[Dict[str, Any]]:
-        """Truy xuất tài liệu gần nhất dựa trên độ tương đồng ngữ nghĩa"""
-        count = self.collection.count()
-        if count == 0:
+    def search_similar(
+        self,
+        query: str,
+        n_results: int = 3,
+        crop_filter: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Hàm tiện ích trả về danh sách dict đã lọc theo phân vùng loài cây."""
+        if self.get_count() == 0:
             return []
-            
-        k = min(n_results, count)
-        results = self.collection.query(
-            query_texts=[query],
-            n_results=k
-        )
-        
-        retrieved = []
-        if results and "documents" in results and results["documents"]:
-            docs = results["documents"][0]
-            metas = results["metadatas"][0] if "metadatas" in results else [{}] * len(docs)
-            for doc, meta in zip(docs, metas):
-                retrieved.append({"content": doc, "metadata": meta})
-        return retrieved
+        retriever = self.get_retriever(top_k=n_results, crop_filter=crop_filter)
+        docs = retriever.invoke(query)
+        return [
+            {"content": d.page_content, "metadata": dict(d.metadata or {})}
+            for d in docs
+        ]
 
     def get_count(self) -> int:
-        return self.collection.count()
+        try:
+            raw = self.vectorstore.get(include=[])
+            return len(raw.get("ids") or [])
+        except Exception:
+            return 0
+
 
 chroma_manager = ChromaStoreManager()

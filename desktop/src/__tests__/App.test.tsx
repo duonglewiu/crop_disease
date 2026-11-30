@@ -263,4 +263,65 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
       await screen.findByRole('heading', { name: /Kiểm tra sức khỏe lá cây trong vài giây/i })
     ).toBeInTheDocument();
   });
+
+  it('mở ngăn kéo Trợ lý Nông học AI kèm ngữ cảnh bệnh, gửi câu hỏi nhanh và xóa lịch sử SQLite', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => MOCK_SUCCESS_RESPONSE,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          session_id: 'agro-session-test',
+          answer:
+            'Với Ridomil Gold 68WG (Metalaxyl-M + Mancozeb) trên khoai tây bị mốc sương, thời gian cách ly (PHI) là 14 ngày trước thu hoạch.',
+          rewritten_query:
+            'Thời gian cách ly thu hoạch thuốc điều trị bệnh mốc sương khoai tây Late blight',
+          source_documents: ['agricultural_guidelines.md — 2.1. Bệnh Mốc Sương Khoai Tây'],
+          model_used: 'gemini-3.8-flash',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'cleared' }),
+      });
+
+    render(<App />);
+
+    // Quét lá bệnh trước
+    fireEvent.click(screen.getByRole('button', { name: 'Lá bệnh' }));
+    expect(
+      await screen.findByRole('heading', { name: /Bệnh mốc sương khoai tây/i })
+    ).toBeInTheDocument();
+
+    // Mở ngăn kéo Chatbot từ nút "Hỏi chuyên gia AI" trong TreatmentPanel
+    fireEvent.click(screen.getByRole('button', { name: /Hỏi chuyên gia AI/i }));
+    expect(
+      screen.getByRole('dialog', { name: /Trợ lý Chuyên gia Nông học AI/i })
+    ).toBeInTheDocument();
+
+    // Bấm 1-click câu hỏi gợi ý nhanh
+    fireEvent.click(
+      screen.getByRole('button', { name: /Thời gian cách ly thu hoạch bao lâu\?/i })
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    // Xác minh payload JSON gửi lên /api/v1/rag/chat có gắn ngữ cảnh chẩn đoán lá
+    const [chatUrl, chatOpts] = fetchMock.mock.calls[1];
+    expect(chatUrl).toContain('/rag/chat');
+    const chatPayload = JSON.parse(chatOpts.body as string);
+    expect(chatPayload.diagnosis_context.crop_name).toBe('Potato');
+    expect(chatPayload.diagnosis_context.disease_name).toBe('Late blight');
+
+    // Hiển thị câu trả lời và nguồn trích dẫn
+    expect(await screen.findByText(/thời gian cách ly \(PHI\) là 14 ngày/i)).toBeInTheDocument();
+    expect(screen.getByText(/2\.1\. Bệnh Mốc Sương Khoai Tây/i)).toBeInTheDocument();
+
+    // Xóa lịch sử hội thoại
+    fireEvent.click(screen.getByRole('button', { name: /Xóa lịch sử hội thoại/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock.mock.calls[2][0]).toContain('/rag/chat/history/');
+  });
 });

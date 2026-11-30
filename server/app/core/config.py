@@ -1,28 +1,49 @@
 import os
+import tempfile
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Tự động nạp file .env ở thư mục gốc dự án hoặc thư mục hiện tại
+_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+_ENV_FILE = str(_ROOT_ENV) if _ROOT_ENV.exists() else ".env"
+
+
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Crop Disease RAG Service"
+    PROJECT_NAME: str = "Crop Disease LangChain RAG & Chatbot Service"
     API_V1_STR: str = "/api/v1"
     SERVER_HOST: str = "0.0.0.0"
     SERVER_PORT: int = 8000
     DEBUG: bool = True
 
-    # Vector DB
+    # Vector DB & LangChain Retrieval
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
-    CHROMA_COLLECTION_NAME: str = os.getenv("CHROMA_COLLECTION_NAME", "crop_disease_treatments")
-    EMBEDDING_MODEL_NAME: str = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
+    CHROMA_COLLECTION_NAME: str = os.getenv(
+        "CHROMA_COLLECTION_NAME", "crop_disease_langchain_v2"
+    )
+    EMBEDDING_MODEL_NAME: str = os.getenv(
+        "EMBEDDING_MODEL_NAME", "models/gemini-embedding-001"
+    )
+    RERANKER_MODEL_NAME: str = os.getenv(
+        "RERANKER_MODEL_NAME", "ms-marco-MultiBERT-L-12"
+    )
 
-    # LLM & RAG
+    # LLM & Conversational Chatbot
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "google_gemini")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-    LLM_MODEL: str = os.getenv("LLM_MODEL", "gemini-1.5-flash")
+    LLM_MODEL: str = os.getenv("LLM_MODEL", "gemini-3.8-flash")
+
+    # SQLite lưu lịch sử hội thoại Chatbot (SQLChatMessageHistory)
+    CHAT_HISTORY_DB_PATH: str = os.getenv(
+        "CHAT_HISTORY_DB_PATH",
+        str(Path(tempfile.gettempdir()) / "crop_disease_chat_history.db"),
+    )
 
     model_config = SettingsConfigDict(
         case_sensitive=True,
-        env_file=".env",
-        extra="ignore"
+        env_file=_ENV_FILE,
+        extra="ignore",
     )
+
 
 settings = Settings()

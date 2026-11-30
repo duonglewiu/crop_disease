@@ -84,3 +84,19 @@ export interface DiagnoseE2EResponse {
   offline_treatment?: OfflineSQLiteTreatment | null;
   online_rag_treatment?: OnlineRAGTreatment | null;
 }
+
+export interface ChatDiagnosisContext {
+  crop_name?: string | null;
+  disease_name?: string | null;
+  disease_vi?: string | null;
+  severity_percentage?: number | null;
+  confidence?: number | null;
+}
+
+export interface ChatUIMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  sources?: string[];
+  rewrittenQuery?: string;
+}

@@ -15,9 +15,9 @@ Dựa trên các nghiên cứu tổng quan mới nhất về ứng dụng thị 
 2. **User-Guided Filtering:** Bộ lọc chọn trước loài cây trồng (14 loại cây trồng trong tập dữ liệu PlantVillage) giúp thu hẹp không gian nhãn và nâng cao độ chính xác nhận diện.
 3. **Mô hình Phân loại (Classification):** Sử dụng mạng **Swin Transformer V2** kết hợp **Test-Time Augmentation (TTA)** để phân loại chính xác 26 loại bệnh cây phổ biến.
 4. **Mô hình Phân đoạn (Severity Segmentation):** Sử dụng mạng **U-Net (EfficientNet-B0 Encoder)** tính toán tỷ lệ % diện tích vết bệnh trên phiến lá (Severity %).
-5. **Cơ chế Mạng lai (Hybrid Network):**
+5. **Cơ chế Mạng lai (Hybrid Network) & LangChain RAG Chatbot:**
    - **Ngoại tuyến (Offline):** Tự động truy vấn phác đồ điều trị tĩnh từ CSDL **SQLite** cục bộ (`better-sqlite3`).
-   - **Trực tuyến (Online):** Kết nối đến **Server RAG (FastAPI + ChromaDB + LLM API)** để sinh phác đồ can thiệp chuyên sâu theo mức độ bệnh thực tế.
+   - **Trực tuyến (Online):** Kết nối đến **Server RAG (FastAPI + LangChain LCEL + Scoped ChromaDB + BM25 + FlashRank ONNX + Gemini API)** để sinh phác đồ JSON có cấu trúc và hội thoại đa lượt qua Trợ lý Nông học AI (`ChatAssistant`, lưu lịch sử trên SQLite).
 
 ---
 
@@ -54,7 +54,7 @@ crop-disease-edgeAI/
 │   │   └── database/              # Truy vấn SQLite cục bộ (Offline)
 │   │       └── sqlite_client.ts
 │   ├── src/                       # React Frontend (Renderer Process)
-│   │   ├── components/            # UI Components (CameraCapture, CropFilter, DiagnosisCard, TreatmentPanel)
+│   │   ├── components/            # UI Components (CameraCapture, CropFilter, DiagnosisCard, TreatmentPanel, ChatAssistant)
 │   │   ├── App.tsx
 │   │   ├── index.tsx
 │   │   └── index.html
@@ -63,18 +63,21 @@ crop-disease-edgeAI/
 │   ├── tsconfig.json
 │   └── vite.config.ts
 │
-├── server/                        # [Tuần 5] Backend RAG & Vector DB (Dockerized)
+├── server/                        # [Tuần 5] Backend LangChain RAG, Chatbot & Vector DB (Dockerized)
 │   ├── app/
-│   │   ├── api/v1/                # REST API Endpoints (/health, /rag/treatment)
+│   │   ├── api/v1/                # REST & SSE Endpoints (/health, /diagnose, /rag/treatment, /rag/chat, /rag/ingest)
 │   │   ├── core/                  # Cấu hình môi trường & Settings
-│   │   ├── rag/                   # LangChain + ChromaDB + LLM Generator
-│   │   ├── schemas/               # Pydantic Schemas
+│   │   ├── rag/                   # LangChain LCEL + Scoped ChromaDB + BM25 + FlashRank + SQLChatMessageHistory
+│   │   ├── schemas/               # Pydantic v2 Schemas
 │   │   └── main.py                # FastAPI Entry Point
+│   ├── ingest_knowledge.py        # Bộ nạp đa định dạng & YAML Frontmatter theo phân vùng crop_scope
 │   ├── Dockerfile                 # Đóng gói Docker image cho FastAPI
-│   └── requirements.txt           # Thư viện: fastapi, uvicorn, langchain, chromadb
+│   └── requirements.txt           # Thư viện: fastapi, uvicorn, langchain-*, chromadb, flashrank, rank-bm25
 │
-├── data/                          # Quản lý Dữ liệu
-│   ├── knowledge_base/            # Tài liệu nông học phục vụ Vector DB RAG
+├── data/                          # Quản lý Dữ liệu & Pipeline Tri thức
+│   ├── knowledge_base/            # Kho tri thức phân vùng: 14 cây PlantVillage + general/ (Markdown + Frontmatter)
+│   ├── scripts/                   # Bộ crawler tự động (UC IPM / CPN / PNW & Docling PDF Khuyến nông - Cục BVTV)
+│   ├── raw_pdfs/                  # Thư mục tạm chứa PDF gốc trước khi Docling chuyển đổi (bị .gitignore)
 │   ├── plantvillage/              # Dữ liệu ảnh mẫu & manifest
 │   └── sqlite/                    # CSDL SQLite tĩnh (default_treatments.sql)
 │
@@ -119,7 +122,19 @@ docker compose logs -f
 # Health:     http://localhost:8000/api/v1/health
 ```
 
-> **Lưu ý về Trọng số AI (`*.onnx.data`):** Theo giới hạn 100MB của GitHub, các file trọng số nhị phân (`swinv2_plantdisease.onnx(.data)` và `unet_plantdisease.onnx(.data)`) không push lên Git. Tải bộ model ONNX từ nhóm và đặt vào thư mục `test/` trước khi gọi endpoint chẩn đoán ảnh `POST /api/v1/diagnose`. Backend RAG (`/api/v1/rag/treatment`) và ChromaDB tự động nạp tài liệu từ `data/knowledge_base/agricultural_guidelines.md` ngay khi khởi động Docker.
+> **Lưu ý về Trọng số AI (`*.onnx.data`) & Kho Tri thức Phân vùng:** Theo giới hạn 100MB của GitHub, các file trọng số nhị phân (`swinv2_plantdisease.onnx(.data)` và `unet_plantdisease.onnx(.data)`) không push lên Git. Tải bộ model ONNX từ nhóm và đặt vào thư mục `test/` trước khi gọi endpoint chẩn đoán ảnh `POST /api/v1/diagnose`. Kho tri thức RAG được phân vùng sẵn cho đủ 14 loại cây PlantVillage + `general/` trong `data/knowledge_base/`; gọi `POST http://localhost:8000/api/v1/rag/ingest` (hoặc chạy `python server/ingest_knowledge.py`) để nhúng toàn bộ vào ChromaDB.
+
+### 2.1. Thu thập & Mở rộng Kho Tri thức Tự động (`data/scripts/`)
+```bash
+# Cài đặt riêng thư viện crawler & chuyển đổi PDF AI (ngoài Docker FastAPI)
+pip install -r data/scripts/requirements_crawler.txt
+
+# 1. Thu thập nhánh Plant Diseases từ UC IPM (12 cây), PNW Handbook (Blueberry) & CPN (Soybean)
+python -X utf8 data/scripts/crawl_international_ipm.py
+
+# 2. Tự tìm, tải & chuyển đổi PDF Khuyến nông / VAAS / Cục BVTV sang Markdown bằng IBM Docling
+python -X utf8 data/scripts/crawl_vn_pdfs_docling.py --mode seeds
+```
 
 Để dừng container:
 ```bash
@@ -183,7 +198,7 @@ python ai_core/scripts/export_onnx.py
 
 1. **Các file được `.gitignore` tự động loại trừ (không đẩy lên GitHub):**
    - Trọng số AI (`*.pth`, `*.onnx`, `*.onnx.data`) do dung lượng lớn (`swinv2_plantdisease.onnx.data` ~116MB, vượt ngưỡng 100MB của GitHub).
-   - Thư mục môi trường và cache (`node_modules/`, `desktop/dist/`, `server/chroma_db/`, `data/sqlite/*.db`, `.env`).
+   - Thư mục môi trường, PDF thô, kho lưu trữ mở rộng và cache (`node_modules/`, `desktop/dist/`, `server/chroma_db/`, `data/sqlite/*.db`, `data/raw_pdfs/*.pdf`, `data/knowledge_base_archive/`, `.env`).
    - Công cụ nội bộ trợ lý lập trình (`.agent/`, `.planning/`, `design-system/`).
 
 2. **Quy trình đồng bộ code chuẩn cho thành viên nhóm:**

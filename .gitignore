@@ -86,11 +86,14 @@ server/chroma_db/
 data/sqlite/*.db
 !data/sqlite/*.sql
 
-# Datasets (Prevent uploading raw GBs of PlantVillage dataset)
+# Datasets & Raw Downloaded PDFs (Prevent uploading raw GBs of PlantVillage dataset or heavy PDFs)
 data/plantvillage/*
 !data/plantvillage/.gitkeep
 data/raw/*
 !data/raw/.gitkeep
+data/raw_pdfs/*
+!data/raw_pdfs/.gitkeep
+data/knowledge_base_archive/
 data/processed/*
 !data/processed/.gitkeep
 

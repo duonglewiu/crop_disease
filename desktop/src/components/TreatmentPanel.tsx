@@ -6,6 +6,7 @@ import {
   Cloud,
   FlaskConical,
   HardDrive,
+  MessageSquare,
   RefreshCw,
   ShieldCheck,
   Sprout,
@@ -24,6 +25,7 @@ interface TreatmentPanelProps {
   onlineRagTreatment?: OnlineRAGTreatment | null;
   loading: boolean;
   onRefreshRAG: () => void;
+  onOpenChat?: () => void;
 }
 
 export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
@@ -32,6 +34,7 @@ export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
   onlineRagTreatment,
   loading,
   onRefreshRAG,
+  onOpenChat,
 }) => {
   const [activeTab, setActiveTab] = useState<'rag' | 'sqlite'>('rag');
   const [showSources, setShowSources] = useState(false);
@@ -92,6 +95,17 @@ export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           </button>
+
+          {onOpenChat && (
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition-colors duration-200"
+            >
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Hỏi chuyên gia AI</span>
+            </button>
+          )}
         </div>
       </div>
 

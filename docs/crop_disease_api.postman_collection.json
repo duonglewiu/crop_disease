@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a935b1b5-9675-46ba-9080-crop-disease-rag",
-    "name": "Crop Disease Edge AI - E2E & RAG API Collection",
-    "description": "Bộ sưu tập kiểm thử API cho Server FastAPI (Bao gồm cả RAG Endpoint Tuần 5 và Full End-to-End Image Diagnosis Tuần 6-7)",
+    "name": "Crop Disease Edge AI - LangChain RAG, Chatbot & E2E Collection",
+    "description": "Bộ sưu tập kiểm thử API cho Server FastAPI (LangChain Hybrid RAG, Conversational Chatbot lưu SQLite và E2E Image Diagnosis)",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -15,26 +15,12 @@
           "raw": "{{baseUrl}}/api/v1/health",
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "health"]
-        },
-        "description": "Kiểm tra tình trạng hoạt động của FastAPI server."
-      },
-      "response": []
-    },
-    {
-      "name": "2. Root Welcome",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": {
-          "raw": "{{baseUrl}}/",
-          "host": ["{{baseUrl}}"],
-          "path": [""]
         }
       },
       "response": []
     },
     {
-      "name": "3. Sinh phác đồ điều trị RAG (POST /api/v1/rag/treatment)",
+      "name": "2. Sinh phác đồ điều trị LangChain Structured Output (POST /api/v1/rag/treatment)",
       "request": {
         "method": "POST",
         "header": [
@@ -51,13 +37,47 @@
           "raw": "{{baseUrl}}/api/v1/rag/treatment",
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "rag", "treatment"]
-        },
-        "description": "Gửi thông tin chẩn đoán từ Edge AI lên Server RAG để truy xuất tài liệu ChromaDB và sinh phác đồ can thiệp chuyên môn."
+        }
       },
       "response": []
     },
     {
-      "name": "4. Chẩn đoán ảnh lá cây End-to-End 10 bước (POST /api/v1/diagnose)",
+      "name": "3. Hội thoại Chatbot Nông học đa lượt (POST /api/v1/rag/chat)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"demo-session-01\",\n  \"question\": \"Thuốc đặc trị bệnh này có thời gian cách ly bao lâu và phun lúc nào tốt nhất?\",\n  \"diagnosis_context\": {\n    \"crop_name\": \"Potato\",\n    \"disease_name\": \"Late blight\",\n    \"disease_vi\": \"Bệnh mốc sương khoai tây\",\n    \"severity_percentage\": 28.4,\n    \"confidence\": 0.948\n  }\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/rag/chat",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "rag", "chat"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "4. Xem lịch sử hội thoại SQLite (GET /api/v1/rag/chat/history/:session_id)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/rag/chat/history/demo-session-01",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "rag", "chat", "history", "demo-session-01"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "5. Chẩn đoán ảnh lá cây End-to-End 10 bước (POST /api/v1/diagnose)",
       "request": {
         "method": "POST",
         "header": [],
@@ -67,26 +87,22 @@
             {
               "key": "file",
               "type": "file",
-              "src": [],
-              "description": "Chọn file ảnh lá cây (.jpg, .png, .webp)"
+              "src": []
             },
             {
               "key": "crop_filter",
               "value": "Potato",
-              "type": "text",
-              "description": "Loài cây do người dùng chọn (Potato, Tomato, Apple, Corn, Grape...)"
+              "type": "text"
             },
             {
               "key": "network_mode",
               "value": "hybrid",
-              "type": "text",
-              "description": "Chế độ định tuyến: hybrid | online | offline"
+              "type": "text"
             },
             {
               "key": "blur_threshold",
               "value": "100.0",
-              "type": "text",
-              "description": "Ngưỡng phương sai Laplacian tối thiểu"
+              "type": "text"
             },
             {
               "key": "user_notes",
@@ -99,8 +115,7 @@
           "raw": "{{baseUrl}}/api/v1/diagnose",
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "diagnose"]
-        },
-        "description": "Endpoint End-to-End (Phase 5 & Phase 6) nhận trực tiếp file ảnh lá cây: Kiểm tra mờ Laplacian -> SwinV2 ONNX + TTA + Crop Filter -> U-Net Severity % + Mask Overlay -> Hybrid Router (SQLite + ChromaDB RAG)."
+        }
       },
       "response": []
     }

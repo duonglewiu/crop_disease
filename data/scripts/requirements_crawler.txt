@@ -1,0 +1,14 @@
+# Bộ thư viện chuyên dụng cho thu thập dữ liệu quốc tế & chuyển đổi PDF bằng AI (Docling)
+# Cài đặt trên máy host (ngoài Docker container FastAPI nhẹ):
+#   pip install -r data/scripts/requirements_crawler.txt
+
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+markdownify>=0.13.1
+pyyaml>=6.0.1
+ddgs>=9.0.0
+docling>=2.0.0
+# Tùy chọn khuyến nghị cho các file PDF tiếng Việt dạng ảnh scan cũ (giữ trọn dấu tiếng Việt 100%):
+# easyocr>=1.7.1
+

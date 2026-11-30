@@ -5,6 +5,7 @@ import {
   Cloud,
   HardDrive,
   Leaf,
+  MessageSquare,
   SlidersHorizontal,
   X,
   Zap,
@@ -13,6 +14,7 @@ import { CropFilter } from './components/CropFilter';
 import { CameraCapture } from './components/CameraCapture';
 import { DiagnosisCard } from './components/DiagnosisCard';
 import { TreatmentPanel } from './components/TreatmentPanel';
+import { ChatAssistant } from './components/ChatAssistant';
 import { DiagnoseE2EResponse, NetworkMode } from './types/diagnosis';
 
 declare global {
@@ -55,6 +57,10 @@ export const App: React.FC = () => {
   // Progressive disclosure panels (đóng mặc định để giảm nhiễu chữ)
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showPipeline, setShowPipeline] = useState<boolean>(false);
+  const [showChat, setShowChat] = useState<boolean>(false);
+  const [chatSessionId, setChatSessionId] = useState<string>(
+    () => `agro-session-${Date.now()}`
+  );
 
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -148,6 +154,7 @@ export const App: React.FC = () => {
     setPreviewUrl(null);
     setE2eResult(null);
     setErrorMsg(null);
+    setChatSessionId(`agro-session-${Date.now()}`);
   };
 
   const completedSteps = e2eResult?.workflow_steps_completed ?? 0;
@@ -228,6 +235,17 @@ export const App: React.FC = () => {
                 <span>{completedSteps}/10</span>
               </button>
             )}
+
+            {/* Nút mở Trợ lý Chatbot Nông học (LangChain + Gemini) */}
+            <button
+              type="button"
+              onClick={() => setShowChat(true)}
+              aria-label="Mở Trợ lý AI"
+              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 transition-colors duration-200"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              <span className="hidden sm:inline">Trợ lý AI</span>
+            </button>
 
             {/* Nút Tùy chỉnh nâng cao */}
             <button
@@ -431,12 +449,33 @@ export const App: React.FC = () => {
                   onRefreshRAG={() =>
                     runFullDiagnosis(currentFile, networkMode, false, selectedCrop)
                   }
+                  onOpenChat={() => setShowChat(true)}
                 />
               )}
             </div>
           </div>
         )}
       </main>
+
+      <ChatAssistant
+        open={showChat}
+        onClose={() => setShowChat(false)}
+        apiBaseUrl={API_BASE_URL}
+        sessionId={chatSessionId}
+        networkMode={networkMode}
+        onSwitchToOnline={() => handleModeChange('hybrid')}
+        diagnosisContext={
+          e2eResult?.classification
+            ? {
+                crop_name: e2eResult.classification.crop_name,
+                disease_name: e2eResult.classification.disease_name,
+                disease_vi: e2eResult.classification.disease_vi,
+                severity_percentage: e2eResult.segmentation?.severity_percentage ?? null,
+                confidence: e2eResult.classification.confidence,
+              }
+            : null
+        }
+      />
     </div>
   );
 };

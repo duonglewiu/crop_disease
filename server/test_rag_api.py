@@ -38,8 +38,12 @@ def test_all_endpoints():
     print("Phác đồ điều trị sinh ra:")
     print(f"- Cây: {data.get('crop_name')} | Bệnh: {data.get('disease_name')}")
     print(f"- Mức độ cảnh báo: {data.get('severity_level')}")
-    print(f"- Hành động khẩn cấp: {data.get('immediate_actions')[0]}")
-    print(f"- Thuốc BVTV khuyến nghị: {data.get('chemical_treatments')[0].get('product_name')}")
+    actions = data.get("immediate_actions") or []
+    chemicals = data.get("chemical_treatments") or []
+    if actions:
+        print(f"- Hành động khẩn cấp: {actions[0]}")
+    if chemicals:
+        print(f"- Thuốc BVTV khuyến nghị: {chemicals[0].get('product_name')}")
     print(f"- Nguồn tài liệu RAG: {data.get('source_documents')}")
     assert res_rag.status_code == 200
 

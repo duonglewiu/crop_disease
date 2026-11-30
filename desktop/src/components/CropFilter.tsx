@@ -62,11 +62,10 @@ export const CropFilter: React.FC<CropFilterProps> = ({
           type="button"
           aria-pressed={selectedCrop === ''}
           onClick={() => onSelectCrop('')}
-          className={`cursor-pointer px-3 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-            selectedCrop === ''
-              ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-              : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60'
-          }`}
+          className={`cursor-pointer px-3 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${selectedCrop === ''
+            ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60'
+            }`}
         >
           Tự động
         </button>
@@ -77,11 +76,10 @@ export const CropFilter: React.FC<CropFilterProps> = ({
             type="button"
             aria-pressed={selectedCrop === crop.value}
             onClick={() => onSelectCrop(crop.value)}
-            className={`cursor-pointer px-3 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-              selectedCrop === crop.value
-                ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60'
-            }`}
+            className={`cursor-pointer px-3 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${selectedCrop === crop.value
+              ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60'
+              }`}
           >
             {crop.labelVi}
           </button>
@@ -92,11 +90,10 @@ export const CropFilter: React.FC<CropFilterProps> = ({
           aria-label="Chọn thêm loài cây khác"
           value={isExtraSelected ? selectedCrop : ''}
           onChange={(e) => onSelectCrop(e.target.value)}
-          className={`cursor-pointer px-2.5 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-            isExtraSelected
-              ? 'bg-emerald-700 text-white border-emerald-700'
-              : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
-          }`}
+          className={`cursor-pointer px-2.5 py-1.5 rounded-full text-xs font-medium border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${isExtraSelected
+            ? 'bg-emerald-700 text-white border-emerald-700'
+            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+            }`}
         >
           <option value="" className="text-slate-800 bg-white">
             Loài khác (9)...
