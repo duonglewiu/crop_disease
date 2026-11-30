@@ -107,19 +107,20 @@ cp .env.example .env
 
 ---
 
-### 2. Triển khai Backend RAG & Edge Pipeline bằng Docker (Khuyên dùng)
-Hệ thống hỗ trợ build và chạy dịch vụ FastAPI + ChromaDB + ONNX Runtime qua **Docker Compose**:
+### 2. Triển khai Full-Stack (Web UI + Backend RAG) bằng Docker (Khuyên dùng)
+Hệ thống hỗ trợ build và chạy đồng thời **Giao diện Web React (`Nginx`)** và **Backend FastAPI + ChromaDB + ONNX Runtime** qua **Docker Compose**:
 
 ```bash
-# 1. Build Docker Image và khởi chạy container chạy ngầm
+# 1. Build Docker Image và khởi chạy cả Frontend Web + Backend RAG
 docker compose up -d --build
 
 # 2. Xem logs container
 docker compose logs -f
 
-# 3. Kiểm tra API Swagger UI & Health
-# Swagger UI: http://localhost:8000/docs
-# Health:     http://localhost:8000/api/v1/health
+# 3. Truy cập ứng dụng & API
+# Giao diện Web UI: http://localhost:3000
+# API Swagger UI:   http://localhost:8000/docs
+# Health Check:     http://localhost:8000/api/v1/health
 ```
 
 > **Lưu ý về Trọng số AI (`*.onnx.data`) & Kho Tri thức Phân vùng:** Theo giới hạn 100MB của GitHub, các file trọng số nhị phân (`swinv2_plantdisease.onnx(.data)` và `unet_plantdisease.onnx(.data)`) không push lên Git. Tải bộ model ONNX từ nhóm và đặt vào thư mục `test/` trước khi gọi endpoint chẩn đoán ảnh `POST /api/v1/diagnose`. Kho tri thức RAG được phân vùng sẵn cho đủ 14 loại cây PlantVillage + `general/` trong `data/knowledge_base/`; gọi `POST http://localhost:8000/api/v1/rag/ingest` (hoặc chạy `python server/ingest_knowledge.py`) để nhúng toàn bộ vào ChromaDB.

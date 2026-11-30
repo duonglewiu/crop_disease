@@ -24,6 +24,14 @@ jobs:
           push: false
           tags: crop-disease-rag:latest
 
+      - name: Build Frontend Web UI Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./desktop
+          file: ./desktop/Dockerfile
+          push: false
+          tags: crop-disease-web-ui:latest
+
       - name: Test Docker Compose Configuration
         run: |
           docker compose config
