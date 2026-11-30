@@ -3,11 +3,12 @@ Quản lý VectorStore ChromaDB, Scoped Hybrid Search (Chroma Dense + BM25 Spars
 và Cross-Encoder Reranking (FlashRank ONNX) 100% trên nền tảng LangChain.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from flashrank import Ranker  # noqa: F401 - Cần thiết cho model_rebuild của Pydantic v2
 from langchain_chroma import Chroma
@@ -138,8 +139,9 @@ class HybridFlashrankRetriever(BaseRetriever):
     """
     LangChain BaseRetriever chuẩn kết hợp:
     1. Scoped Dense Semantic Search từ `langchain_chroma.Chroma` (`crop_scope IN [crop, 'general']`)
-    2. Scoped Sparse Lexical Search từ `langchain_community.retrievers.BM25Retriever`
-    3. Cross-Encoder Reranking từ `FlashrankRerank` (`ms-marco-MultiBERT-L-12` ONNX)
+    2. Scoped Sparse Lexical Search từ `langchain_community.retrievers.BM25Retriever` (đã cache theo scope)
+    3. Cross-Encoder Reranking từ `FlashrankRerank` Singleton (`ms-marco-MultiBERT-L-12` ONNX)
+    Thực thi Dense + Sparse song song và tối ưu số lượng/độ dài ứng viên đưa vào Cross-Encoder.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -148,6 +150,7 @@ class HybridFlashrankRetriever(BaseRetriever):
     bm25_retriever: Optional[BM25Retriever] = None
     reranker: FlashrankRerank
     top_k: int = 3
+    max_rerank_candidates: int = 6
 
     def _get_relevant_documents(
         self,
@@ -155,36 +158,79 @@ class HybridFlashrankRetriever(BaseRetriever):
         *,
         run_manager: CallbackManagerForRetrieverRun,
     ) -> List[Document]:
-        dense_docs = self.vector_retriever.invoke(
-            query, config={"callbacks": run_manager.get_child()}
-        )
-        sparse_docs = (
-            self.bm25_retriever.invoke(
-                query, config={"callbacks": run_manager.get_child()}
-            )
-            if self.bm25_retriever is not None
-            else []
-        )
+        child_cb = {"callbacks": run_manager.get_child()}
 
+        if self.bm25_retriever is not None:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_dense = pool.submit(self.vector_retriever.invoke, query, child_cb)
+                fut_sparse = pool.submit(self.bm25_retriever.invoke, query, child_cb)
+                dense_docs = fut_dense.result()
+                sparse_docs = fut_sparse.result()
+        else:
+            dense_docs = self.vector_retriever.invoke(query, config=child_cb)
+            sparse_docs = []
+
+        # Trộn ứng viên xen kẽ (Dense ưu tiên xen Sparse) & giới hạn top ứng viên trước khi Rerank
         merged: List[Document] = []
         seen_contents = set()
-        for doc in dense_docs + sparse_docs:
-            key = doc.page_content.strip()
-            if key and key not in seen_contents:
-                seen_contents.add(key)
-                merged.append(doc)
+        max_len = max(len(dense_docs), len(sparse_docs))
+        for i in range(max_len):
+            for bucket in (dense_docs, sparse_docs):
+                if i < len(bucket):
+                    doc = bucket[i]
+                    key = doc.page_content.strip()
+                    if key and key not in seen_contents:
+                        seen_contents.add(key)
+                        merged.append(doc)
+                        if len(merged) >= self.max_rerank_candidates:
+                            break
+            if len(merged) >= self.max_rerank_candidates:
+                break
 
         if not merged:
             return []
 
-        reranked = list(
+        if len(merged) <= self.top_k:
+            return merged
+
+        # Cắt trích đoạn ngắn (450 ký tự) khi chấm điểm Cross-Encoder để tăng tốc O(N^2) ~4-6x,
+        # sau đó trả về nguyên vẹn nội dung đầy đủ của Document gốc cho LLM
+        short_docs: List[Document] = []
+        for idx, doc in enumerate(merged):
+            meta_copy = dict(doc.metadata or {})
+            meta_copy["_orig_idx"] = idx
+            short_docs.append(
+                Document(
+                    page_content=doc.page_content[:450],
+                    metadata=meta_copy,
+                )
+            )
+
+        reranked_short = list(
             self.reranker.compress_documents(
-                documents=merged,
+                documents=short_docs,
                 query=query,
                 callbacks=run_manager.get_child(),
             )
         )
-        return reranked[: self.top_k]
+
+        final_docs: List[Document] = []
+        for rdoc in reranked_short[: self.top_k]:
+            orig_idx = (rdoc.metadata or {}).get("_orig_idx")
+            if isinstance(orig_idx, int) and 0 <= orig_idx < len(merged):
+                full_doc = merged[orig_idx]
+                if "relevance_score" in (rdoc.metadata or {}):
+                    full_doc = Document(
+                        page_content=full_doc.page_content,
+                        metadata={
+                            **dict(full_doc.metadata or {}),
+                            "relevance_score": rdoc.metadata["relevance_score"],
+                        },
+                    )
+                final_docs.append(full_doc)
+            else:
+                final_docs.append(rdoc)
+        return final_docs
 
 
 def _resolve_safe_chroma_dir(raw_dir: str) -> str:
@@ -213,10 +259,41 @@ class ChromaStoreManager:
         os.makedirs(self.persist_directory, exist_ok=True)
 
         self._vectorstore: Optional[Chroma] = None
+        self._embedding_fn: Optional[Embeddings] = None
+        self._reranker_cache: Dict[int, FlashrankRerank] = {}
+        self._bm25_cache: Dict[Tuple[str, ...], Tuple[Optional[BM25Retriever], int]] = {}
+
+    def invalidate_caches(self) -> None:
+        """Xóa bộ nhớ đệm BM25 khi kho tri thức vừa được nạp lại (ingest)."""
+        self._bm25_cache.clear()
+
+    def warmup(self) -> None:
+        """Nạp trước mô hình Cross-Encoder FlashRank ONNX vào RAM ngay khi server khởi động."""
+        _ = self._get_reranker(top_k=3)
 
     @property
     def embedding_fn(self) -> Embeddings:
-        return build_langchain_embeddings()
+        if self._embedding_fn is None:
+            self._embedding_fn = build_langchain_embeddings()
+        return self._embedding_fn
+
+    def _get_reranker(self, top_k: int = 3) -> FlashrankRerank:
+        """Giữ nguyên 1 instance ONNX Ranker trong RAM (tránh nạp lại ~150MB mỗi lượt hỏi)."""
+        if top_k not in self._reranker_cache:
+            # Tái sử dụng trực tiếp Ranker đã nạp trong RAM nếu đã có top_k khác
+            if self._reranker_cache:
+                existing = next(iter(self._reranker_cache.values()))
+                self._reranker_cache[top_k] = FlashrankRerank(
+                    client=existing.client,
+                    model=settings.RERANKER_MODEL_NAME,
+                    top_n=top_k,
+                )
+            else:
+                self._reranker_cache[top_k] = FlashrankRerank(
+                    model=settings.RERANKER_MODEL_NAME,
+                    top_n=top_k,
+                )
+        return self._reranker_cache[top_k]
 
     @property
     def vectorstore(self) -> Chroma:
@@ -293,6 +370,7 @@ class ChromaStoreManager:
                         raise
             if end_idx < total_docs:
                 time.sleep(pace_sec)
+        self.invalidate_caches()
         return total_docs
 
     def get_all_documents(self, allowed_scopes: Optional[List[str]] = None) -> List[Document]:
@@ -312,14 +390,49 @@ class ChromaStoreManager:
             if text
         ]
 
+    def _get_cached_bm25(
+        self, allowed_scopes: Optional[List[str]], candidate_k: int
+    ) -> Tuple[Optional[BM25Retriever], int, Optional[List[str]]]:
+        """Cache BM25Retriever trong RAM theo từng `crop_scope` để không đọc lại SQLite mỗi lượt chat."""
+        cache_key = tuple(allowed_scopes) if allowed_scopes else ("__all__",)
+        if cache_key in self._bm25_cache:
+            cached_bm25, doc_count = self._bm25_cache[cache_key]
+            if cached_bm25 is not None:
+                cached_bm25.k = min(candidate_k, max(doc_count, 1))
+            return cached_bm25, doc_count, allowed_scopes
+
+        scoped_docs = self.get_all_documents(allowed_scopes=allowed_scopes)
+        effective_scopes = allowed_scopes
+        if not scoped_docs and allowed_scopes is not None:
+            effective_scopes = None
+            cache_key = ("__all__",)
+            if cache_key in self._bm25_cache:
+                cached_bm25, doc_count = self._bm25_cache[cache_key]
+                if cached_bm25 is not None:
+                    cached_bm25.k = min(candidate_k, max(doc_count, 1))
+                return cached_bm25, doc_count, None
+            scoped_docs = self.get_all_documents(allowed_scopes=None)
+
+        doc_count = len(scoped_docs)
+        bm25_retriever = (
+            BM25Retriever.from_documents(
+                scoped_docs,
+                k=min(candidate_k, doc_count),
+            )
+            if doc_count > 0
+            else None
+        )
+        self._bm25_cache[cache_key] = (bm25_retriever, doc_count)
+        return bm25_retriever, doc_count, effective_scopes
+
     def get_retriever(
         self, top_k: int = 3, crop_filter: Optional[str] = None
     ) -> BaseRetriever:
         """
-        Trả về Scoped Hybrid Retriever:
-        - Nếu biết `crop_filter` (VD: `'Potato'`), tự động giới hạn không gian tìm kiếm trong
-          `crop_scope IN ['potato', 'general']` để loại bỏ hoàn toàn nhiễu từ các cây khác!
-        - Nếu không chỉ định loài cây, tìm trên toàn bộ kho tri thức.
+        Trả về Scoped Hybrid Retriever tốc độ cao (đã cache BM25 & FlashRank ONNX trong RAM):
+        - Nếu biết `crop_filter` (VD: `'Potato'`), giới hạn không gian tìm kiếm trong
+          `crop_scope IN ['potato', 'general']`.
+        - Truy xuất song song Dense Semantic (Chroma) + Sparse Lexical (BM25), sau đó Rerank bằng FlashRank.
         """
         scope = normalize_crop_scope(crop_filter)
         allowed_scopes = (
@@ -328,37 +441,27 @@ class ChromaStoreManager:
             else None
         )
 
-        scoped_docs = self.get_all_documents(allowed_scopes=allowed_scopes)
-        # Fallback an toàn nếu kho cũ chưa có nhãn crop_scope
-        if not scoped_docs and allowed_scopes is not None:
-            allowed_scopes = None
-            scoped_docs = self.get_all_documents(allowed_scopes=None)
+        candidate_k = max(top_k + 1, 4)
+        bm25_retriever, doc_count, effective_scopes = self._get_cached_bm25(
+            allowed_scopes=allowed_scopes,
+            candidate_k=candidate_k,
+        )
 
-        candidate_k = max(top_k * 2, 6)
         search_kwargs: Dict[str, Any] = {
-            "k": min(candidate_k, max(len(scoped_docs), 1))
+            "k": min(candidate_k, max(doc_count, 1))
         }
-        if allowed_scopes:
-            search_kwargs["filter"] = {"crop_scope": {"$in": allowed_scopes}}
+        if effective_scopes:
+            search_kwargs["filter"] = {"crop_scope": {"$in": effective_scopes}}
 
         vector_retriever = self.vectorstore.as_retriever(search_kwargs=search_kwargs)
+        reranker = self._get_reranker(top_k=top_k)
 
-        bm25_retriever = None
-        if scoped_docs:
-            bm25_retriever = BM25Retriever.from_documents(
-                scoped_docs,
-                k=min(candidate_k, len(scoped_docs)),
-            )
-
-        reranker = FlashrankRerank(
-            model=settings.RERANKER_MODEL_NAME,
-            top_n=top_k,
-        )
         return HybridFlashrankRetriever(
             vector_retriever=vector_retriever,
             bm25_retriever=bm25_retriever,
             reranker=reranker,
             top_k=top_k,
+            max_rerank_candidates=max(top_k * 2, 6),
         )
 
     def search_similar(

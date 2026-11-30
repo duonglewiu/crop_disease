@@ -17,6 +17,7 @@ import {
   OfflineSQLiteTreatment,
   OnlineRAGTreatment,
 } from '../types/diagnosis';
+import { SourceCitations } from './SourceCitations';
 
 interface TreatmentPanelProps {
   activeSource: string;
@@ -207,11 +208,12 @@ export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
                 )}
               </button>
               {showSources && (
-                <ul className="mt-1.5 space-y-1 text-[11px] text-slate-600 bg-slate-50 px-3 py-2 rounded-xl list-disc list-inside">
-                  {onlineRagTreatment.source_documents.map((src, idx) => (
-                    <li key={idx}>{src}</li>
-                  ))}
-                </ul>
+                <div className="mt-1.5 bg-slate-50/90 px-3 py-2.5 rounded-xl border border-slate-100">
+                  <SourceCitations
+                    sources={onlineRagTreatment.source_documents}
+                    maxItems={4}
+                  />
+                </div>
               )}
             </div>
           )}

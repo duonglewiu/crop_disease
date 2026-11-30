@@ -48,7 +48,11 @@ def resolve_llm_model_name() -> str:
     return raw_model
 
 
-def get_chat_model(temperature: float = 0.2) -> BaseChatModel:
+def get_chat_model(
+    temperature: float = 0.2,
+    disable_thinking: bool = True,
+    max_tokens: Optional[int] = None,
+) -> BaseChatModel:
     """Khởi tạo LangChain BaseChatModel (OpenRouter / OpenAI / Google Gemini)."""
     provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
     model_name = resolve_llm_model_name()
@@ -56,25 +60,34 @@ def get_chat_model(temperature: float = 0.2) -> BaseChatModel:
     if provider == "openrouter":
         if not settings.OPENROUTER_API_KEY:
             raise ValueError("Thiếu OPENROUTER_API_KEY trong cấu hình môi trường.")
-        return ChatOpenAI(
-            model=model_name,
-            api_key=settings.OPENROUTER_API_KEY,
-            base_url=settings.OPENROUTER_BASE_URL,
-            temperature=temperature,
-            default_headers={
+        kwargs: dict = {
+            "model": model_name,
+            "api_key": settings.OPENROUTER_API_KEY,
+            "base_url": settings.OPENROUTER_BASE_URL,
+            "temperature": temperature,
+            "default_headers": {
                 "HTTP-Referer": settings.OPENROUTER_SITE_URL,
                 "X-Title": settings.OPENROUTER_APP_NAME,
             },
-        )
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        # Tắt hidden reasoning tokens cho các model hybrid như gemini-2.5-flash để phản hồi nhanh gấp 3-5x
+        if disable_thinking and ("gemini-2.5" in model_name or "gemini-3" in model_name):
+            kwargs["extra_body"] = {"reasoning": {"effort": "none"}}
+        return ChatOpenAI(**kwargs)
 
     if provider == "openai":
         if not settings.OPENAI_API_KEY:
             raise ValueError("Thiếu OPENAI_API_KEY trong cấu hình môi trường.")
-        return ChatOpenAI(
-            model=model_name,
-            api_key=settings.OPENAI_API_KEY,
-            temperature=temperature,
-        )
+        kwargs = {
+            "model": model_name,
+            "api_key": settings.OPENAI_API_KEY,
+            "temperature": temperature,
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        return ChatOpenAI(**kwargs)
 
     if not settings.GEMINI_API_KEY:
         raise ValueError("Thiếu GEMINI_API_KEY trong cấu hình môi trường.")
@@ -289,17 +302,23 @@ Chỉ trả về duy nhất câu truy vấn đã viết lại, không trả lờ
     ]
 )
 
-CHATBOT_SYSTEM_PROMPT = """Bạn là Trợ lý Chuyên gia Nông học & Bảo vệ Thực vật của hệ thống AgroScan AI.
-Nhiệm vụ của bạn là tư vấn ngắn gọn, dễ hiểu, chính xác cho người trồng cây dựa trên:
-1. [Ngữ cảnh chẩn đoán lá từ Edge AI]: {diagnosis_summary}
-2. [Tài liệu chuyên môn truy xuất từ ChromaDB & BM25]:
+CHATBOT_SYSTEM_PROMPT = """Bạn là Trợ lý Chuyên gia Nông học & Bảo vệ Thực vật của AgroScan AI.
+Dữ liệu đầu vào:
+- [Ngữ cảnh chẩn đoán Edge AI]: {diagnosis_summary}
+- [Tài liệu chuyên môn]:
 {context}
 
-Nguyên tắc bắt buộc (Guardrails):
-- Ưu tiên thông tin hoạt chất, liều lượng pha, thời gian cách ly (PHI) và biện pháp IPM/sinh học có trong [Tài liệu chuyên môn].
-- Đối với tài liệu học thuật quốc tế (`US-CA` UC IPM / `US-Extension` Crop Protection Network): sử dụng để giải thích triệu chứng, chu trình bệnh, biện pháp canh tác/sinh học và nhóm hoạt chất gốc; luôn lưu ý người dùng đối chiếu tên thuốc thương phẩm & PHI theo Danh mục thuốc BVTV được phép sử dụng tại Việt Nam (ưu tiên số liệu từ tài liệu vùng `VN` nếu có mặt).
-- Tuyệt đối KHÔNG tự bịa tên thuốc hóa học hoặc số ngày cách ly nếu tài liệu không đề cập.
-- Trả lời súc tích bằng tiếng Việt, chia ý rõ ràng và trích dẫn nguồn minh bạch khi cần."""
+KHUÔN MẪU TRẢ LỜI BẮT BUỘC (ngắn gọn, dễ đọc trong khung chat hẹp):
+1. KHÔNG chào hỏi xã giao ("Chào bạn..."), KHÔNG lặp lại toàn bộ kết quả chẩn đoán mà người dùng đã thấy trên màn hình. Đi thẳng vào câu trả lời ngay dòng đầu tiên.
+2. Tổng độ dài tối đa **120 – 180 từ** (khoảng 6 – 10 dòng ngắn), trừ khi người dùng chủ động yêu cầu giải thích chi tiết.
+3. Cấu trúc cố định gồm tối đa 3 phần ngắn:
+   - **Trả lời nhanh:** 1 câu chốt trực tiếp trọng tâm câu hỏi.
+   - **Hướng dẫn thực hiện:** Tối đa 3–4 gạch đầu dòng (`- `), mỗi gạch tối đa 1–2 câu ngắn, in đậm từ khóa quan trọng (hoạt chất, thời điểm phun, liều lượng, biện pháp sinh học).
+   - **Lưu ý an toàn / PHI:** 1 dòng ngắn về thời gian cách ly (PHI) hoặc nhắc đối chiếu nhãn thuốc thuộc Danh mục thuốc BVTV được phép sử dụng tại Việt Nam (nếu hoạt chất lấy từ tài liệu quốc tế `US-CA`/`US-Extension`/`US-PNW`).
+
+Nguyên tắc an toàn (Guardrails):
+- Chỉ khuyến nghị hoạt chất, liều lượng và số ngày cách ly (PHI) có căn cứ trong [Tài liệu chuyên môn]; ưu tiên số liệu vùng `VN` nếu có.
+- Tuyệt đối KHÔNG tự bịa tên thuốc hóa học hay số ngày cách ly; nếu tài liệu chưa nêu rõ, nói thẳng trong 1 câu ngắn và khuyên xem nhãn thuốc / hỏi cán bộ BVTV địa phương."""
 
 CHATBOT_QA_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -311,27 +330,43 @@ CHATBOT_QA_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def _rewrite_standalone_query(
-    llm: BaseChatModel,
     question: str,
     history_messages: List[BaseMessage],
     diagnosis_summary: str,
     ctx: Optional[DiagnosisContext],
 ) -> str:
-    """Viết lại câu hỏi nối tiếp dựa trên lịch sử hội thoại bằng LCEL Chain."""
-    # Nếu chưa có lịch sử chat và câu hỏi đã đủ rõ kèm ngữ cảnh chẩn đoán, ghép nhanh hoặc viết lại qua LLM
-    recent_history = history_messages[-6:]
-    if not recent_history and (not ctx or not ctx.disease_name):
-        return question.strip()
+    """
+    Tạo câu truy vấn độc lập tối ưu độ trễ:
+    - Ở lượt 1 (chưa có lịch sử hội thoại): ghép trực tiếp ngữ cảnh cây + bệnh trong 0ms,
+      loại bỏ hoàn toàn 1 lượt gọi LLM thừa.
+    - Từ lượt 2 trở đi: gọi LLM siêu nhẹ (`max_tokens=96`, không thinking) để giải đại từ nối tiếp.
+    """
+    cleaned_q = question.strip()
+    recent_history = history_messages[-4:]
 
-    rewrite_chain = QUERY_REWRITE_PROMPT | llm | RunnableLambda(_extract_text)
+    if not recent_history:
+        if ctx and (ctx.crop_name or ctx.disease_vi or ctx.disease_name):
+            disease_label = ctx.disease_vi or ctx.disease_name or ""
+            crop_label = ctx.crop_name or ""
+            prefix = " ".join(part for part in (crop_label, disease_label) if part).strip()
+            if prefix and prefix.lower() not in cleaned_q.lower():
+                return f"{prefix}: {cleaned_q}"
+        return cleaned_q
+
+    fast_rewrite_llm = get_chat_model(
+        temperature=0.0,
+        disable_thinking=True,
+        max_tokens=96,
+    )
+    rewrite_chain = QUERY_REWRITE_PROMPT | fast_rewrite_llm | RunnableLambda(_extract_text)
     rewritten = rewrite_chain.invoke(
         {
             "chat_history": recent_history,
             "diagnosis_summary": diagnosis_summary,
-            "question": question,
+            "question": cleaned_q,
         }
     ).strip()
-    return rewritten or question.strip()
+    return rewritten or cleaned_q
 
 
 def _prepare_conversational_context(
@@ -340,7 +375,7 @@ def _prepare_conversational_context(
     """Chuẩn bị truy vấn độc lập, tài liệu Reranked và `RunnableWithMessageHistory`."""
     _ensure_knowledge_indexed()
 
-    llm = get_chat_model(temperature=0.25)
+    llm = get_chat_model(temperature=0.2, disable_thinking=True, max_tokens=500)
     model_used = resolve_llm_model_name()
     diagnosis_summary = _format_diagnosis_context(request.diagnosis_context)
 
@@ -348,7 +383,6 @@ def _prepare_conversational_context(
     existing_messages = history_store.messages
 
     rewritten_query = _rewrite_standalone_query(
-        llm=llm,
         question=request.question,
         history_messages=existing_messages,
         diagnosis_summary=diagnosis_summary,

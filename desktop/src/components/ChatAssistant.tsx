@@ -15,6 +15,7 @@ import {
   ChatUIMessage,
   NetworkMode,
 } from '../types/diagnosis';
+import { SourceCitations } from './SourceCitations';
 
 interface ChatAssistantProps {
   open: boolean;
@@ -31,6 +32,72 @@ const QUICK_QUESTIONS = [
   'Thời gian cách ly thu hoạch bao lâu?',
   'Có biện pháp sinh học thay thế không?',
 ];
+
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={i}>{part.replace(/\*/g, '')}</React.Fragment>;
+  });
+}
+
+function renderFormattedMessage(content: string): React.ReactNode {
+  const lines = content
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  return (
+    <div className="space-y-1.5">
+      {lines.map((line, idx) => {
+        // Heading Markdown (# / ## / ###)
+        const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
+        if (headingMatch) {
+          return (
+            <p key={idx} className="font-bold text-emerald-900 pt-1">
+              {renderInlineBold(headingMatch[1])}
+            </p>
+          );
+        }
+
+        // Gạch đầu dòng (- hoặc * hoặc •)
+        const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-1">
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="flex-1">{renderInlineBold(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+
+        // Danh sách đánh số (1. 2. 3.)
+        const numMatch = line.match(/^(\d+\.)\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-1">
+              <span className="font-semibold text-emerald-800 shrink-0">
+                {numMatch[1]}
+              </span>
+              <span className="flex-1">{renderInlineBold(numMatch[2])}</span>
+            </div>
+          );
+        }
+
+        return <p key={idx}>{renderInlineBold(line)}</p>;
+      })}
+    </div>
+  );
+}
 
 export const ChatAssistant: React.FC<ChatAssistantProps> = ({
   open,
@@ -78,7 +145,7 @@ export const ChatAssistant: React.FC<ChatAssistantProps> = ({
     };
 
     try {
-      const response = await fetch(`${apiBaseUrl}/rag/chat`, {
+      const response = await fetch(`${apiBaseUrl}/rag/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -88,17 +155,74 @@ export const ChatAssistant: React.FC<ChatAssistantProps> = ({
         throw new Error(`HTTP ${response.status}`);
       }
 
-      const data = await response.json();
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: 'assistant',
-          content: data.answer || '',
-          sources: data.source_documents || [],
-          rewrittenQuery: data.rewritten_query,
-        },
-      ]);
+      const contentType = response.headers?.get?.('content-type') || '';
+      const reader = response.body?.getReader?.();
+
+      if (reader && contentType.includes('text/event-stream')) {
+        // Streaming SSE thời gian thực: hiển thị từng từ ngay khi LLM sinh ra
+        setMessages((prev) => [
+          ...prev,
+          { id: assistantId, role: 'assistant', content: '', sources: [] },
+        ]);
+
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const events = buffer.split('\n\n');
+          buffer = events.pop() || '';
+
+          for (const evt of events) {
+            const dataLine = evt
+              .split('\n')
+              .find((line) => line.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine.slice(6));
+              if (parsed.type === 'meta') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          sources: parsed.source_documents || [],
+                          rewrittenQuery: parsed.rewritten_query,
+                        }
+                      : m
+                  )
+                );
+              } else if (parsed.type === 'token' && parsed.content) {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? { ...m, content: m.content + parsed.content }
+                      : m
+                  )
+                );
+              }
+            } catch {
+              // Bỏ qua frame SSE không hoàn chỉnh
+            }
+          }
+        }
+      } else {
+        // Fallback JSON tiêu chuẩn (tương thích mock/proxy không stream)
+        const data = await response.json();
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: data.answer || '',
+            sources: data.source_documents || [],
+            rewrittenQuery: data.rewritten_query,
+          },
+        ]);
+      }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : 'Network error';
       setChatError(
@@ -245,17 +369,23 @@ export const ChatAssistant: React.FC<ChatAssistantProps> = ({
                           : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm rounded-bl-sm space-y-2'
                       }`}
                     >
-                      <p className="whitespace-pre-line">{msg.content}</p>
+                      {msg.role === 'assistant' ? (
+                        renderFormattedMessage(msg.content)
+                      ) : (
+                        <p className="whitespace-pre-line">{msg.content}</p>
+                      )}
 
                       {msg.sources && msg.sources.length > 0 && (
-                        <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 space-y-0.5">
+                        <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500">
                           <div className="inline-flex items-center gap-1 font-medium text-emerald-800">
                             <BookOpen className="w-3 h-3" aria-hidden="true" />
                             <span>Nguồn tham khảo:</span>
                           </div>
-                          <div className="truncate" title={msg.sources.join(', ')}>
-                            {msg.sources[0]}
-                          </div>
+                          <SourceCitations
+                            sources={msg.sources}
+                            compact
+                            maxItems={3}
+                          />
                         </div>
                       )}
                     </div>

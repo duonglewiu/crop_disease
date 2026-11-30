@@ -278,7 +278,10 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
             'Với Ridomil Gold 68WG (Metalaxyl-M + Mancozeb) trên khoai tây bị mốc sương, thời gian cách ly (PHI) là 14 ngày trước thu hoạch.',
           rewritten_query:
             'Thời gian cách ly thu hoạch thuốc điều trị bệnh mốc sương khoai tây Late blight',
-          source_documents: ['agricultural_guidelines.md — 2.1. Bệnh Mốc Sương Khoai Tây'],
+          source_documents: [
+            'agricultural_guidelines.md — 2.1. Bệnh Mốc Sương Khoai Tây',
+            '[tomato | US-CA] uc_ipm_late-blight.md — Late Blight (https://ipm.ucanr.edu/agriculture/tomato/late-blight/)',
+          ],
           model_used: 'gemini-3.8-flash',
         }),
       })
@@ -315,9 +318,12 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
     expect(chatPayload.diagnosis_context.crop_name).toBe('Potato');
     expect(chatPayload.diagnosis_context.disease_name).toBe('Late blight');
 
-    // Hiển thị câu trả lời và nguồn trích dẫn
+    // Hiển thị câu trả lời và nguồn trích dẫn (kèm thẻ link bấm trực tiếp tới UC IPM)
     expect(await screen.findByText(/thời gian cách ly \(PHI\) là 14 ngày/i)).toBeInTheDocument();
     expect(screen.getByText(/2\.1\. Bệnh Mốc Sương Khoai Tây/i)).toBeInTheDocument();
+    const ucIpmLink = screen.getByRole('link', { name: /UC IPM — Late Blight/i });
+    expect(ucIpmLink).toHaveAttribute('href', 'https://ipm.ucanr.edu/agriculture/tomato/late-blight/');
+    expect(ucIpmLink).toHaveAttribute('target', '_blank');
 
     // Xóa lịch sử hội thoại
     fireEvent.click(screen.getByRole('button', { name: /Xóa lịch sử hội thoại/i }));
