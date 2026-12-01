@@ -1,13 +1,14 @@
 """
-Factory khởi tạo LangChain BaseChatModel thống nhất cho đa nhà cung cấp
+Factory khởi tạo LangChain BaseChatModel và Embeddings thống nhất cho đa nhà cung cấp
 (OpenRouter, OpenAI, Google Gemini).
 """
 
 from typing import Optional
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from app.core.config import settings
 
@@ -73,4 +74,55 @@ def get_chat_model(
         model=model_name,
         google_api_key=settings.GEMINI_API_KEY,
         temperature=temperature,
+    )
+
+
+def build_langchain_embeddings() -> Embeddings:
+    """Khởi tạo Embedding Model chính thức qua LangChain (OpenRouter / OpenAI / Google Gemini)."""
+    provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
+
+    if provider == "openrouter":
+        if not settings.OPENROUTER_API_KEY:
+            raise ValueError(
+                "Thiếu OPENROUTER_API_KEY trong cấu hình môi trường cho OpenRouter Embeddings."
+            )
+        emb_model = (settings.EMBEDDING_MODEL_NAME or "openai/text-embedding-3-small").strip()
+        if emb_model.startswith("models/"):
+            emb_model = "openai/text-embedding-3-small"
+        return OpenAIEmbeddings(
+            model=emb_model,
+            api_key=settings.OPENROUTER_API_KEY,
+            base_url=settings.OPENROUTER_BASE_URL,
+            check_embedding_ctx_length=False,
+            default_headers={
+                "HTTP-Referer": settings.OPENROUTER_SITE_URL,
+                "X-Title": settings.OPENROUTER_APP_NAME,
+            },
+        )
+
+    if provider == "openai":
+        if not settings.OPENAI_API_KEY:
+            raise ValueError(
+                "Thiếu OPENAI_API_KEY trong cấu hình môi trường cho OpenAIEmbeddings."
+            )
+        emb_model = (
+            settings.EMBEDDING_MODEL_NAME
+            if "text-embedding" in settings.EMBEDDING_MODEL_NAME
+            else "text-embedding-3-small"
+        )
+        return OpenAIEmbeddings(
+            model=emb_model,
+            api_key=settings.OPENAI_API_KEY,
+        )
+
+    if not settings.GEMINI_API_KEY:
+        raise ValueError(
+            "Thiếu GEMINI_API_KEY trong cấu hình môi trường cho GoogleGenerativeAIEmbeddings."
+        )
+    emb_model = settings.EMBEDDING_MODEL_NAME
+    if not emb_model.startswith("models/"):
+        emb_model = "models/gemini-embedding-001"
+    return GoogleGenerativeAIEmbeddings(
+        model=emb_model,
+        google_api_key=settings.GEMINI_API_KEY,
     )
