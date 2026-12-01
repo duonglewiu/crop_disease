@@ -1,0 +1,130 @@
+{
+  "info": {
+    "_postman_id": "a935b1b5-9675-46ba-9080-crop-disease-rag",
+    "name": "Crop Disease Edge AI - LangChain RAG, Chatbot & E2E Collection",
+    "description": "Bộ sưu tập kiểm thử API cho Server FastAPI (LangChain Hybrid RAG, Conversational Chatbot lưu SQLite và E2E Image Diagnosis)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "health"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "2. Sinh phác đồ điều trị LangChain Structured Output (POST /api/v1/rag/treatment)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"crop_name\": \"Tomato\",\n  \"disease_name\": \"Late blight\",\n  \"severity_percentage\": 34.5,\n  \"user_notes\": \"Trồng trong nhà màng, nồm ẩm kéo dài 3 ngày liên tiếp\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/rag/treatment",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "rag", "treatment"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "3. Hội thoại Chatbot Nông học đa lượt (POST /api/v1/rag/chat)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"demo-session-01\",\n  \"question\": \"Thuốc đặc trị bệnh này có thời gian cách ly bao lâu và phun lúc nào tốt nhất?\",\n  \"diagnosis_context\": {\n    \"crop_name\": \"Potato\",\n    \"disease_name\": \"Late blight\",\n    \"disease_vi\": \"Bệnh mốc sương khoai tây\",\n    \"severity_percentage\": 28.4,\n    \"confidence\": 0.948\n  }\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/rag/chat",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "rag", "chat"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "4. Xem lịch sử hội thoại SQLite (GET /api/v1/rag/chat/history/:session_id)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/rag/chat/history/demo-session-01",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "rag", "chat", "history", "demo-session-01"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "5. Chẩn đoán ảnh lá cây End-to-End 10 bước (POST /api/v1/diagnose)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": []
+            },
+            {
+              "key": "crop_filter",
+              "value": "Potato",
+              "type": "text"
+            },
+            {
+              "key": "network_mode",
+              "value": "hybrid",
+              "type": "text"
+            },
+            {
+              "key": "blur_threshold",
+              "value": "100.0",
+              "type": "text"
+            },
+            {
+              "key": "user_notes",
+              "value": "Thời tiết mưa ẩm kéo dài",
+              "type": "text"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/diagnose",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "diagnose"]
+        }
+      },
+      "response": []
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "type": "string"
+    }
+  ]
+}

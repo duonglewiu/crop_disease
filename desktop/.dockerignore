@@ -1,0 +1,12 @@
+node_modules/
+dist/
+out/
+release/
+main/
+src/__tests__/
+*.log
+*.exe
+*.dmg
+*.AppImage
+.env
+.env.*
