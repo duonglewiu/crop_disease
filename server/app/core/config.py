@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     USER_MAX_UPLOAD_MB: int = int(os.getenv("USER_MAX_UPLOAD_MB", "20"))
     USER_MAX_PDF_PAGES: int = int(os.getenv("USER_MAX_PDF_PAGES", "100"))
 
+    # Edge AI Vision Models (SwinV2 38 lớp + U-Net EfficientNet-B0)
+    # auto    = Tự động nhận diện (logits ngoài [0,1] -> mask vết bệnh thật; [0,1] -> pseudo-mask cũ)
+    # disease = U-Net train trên Ground-Truth mask (pixel 1 = vết bệnh)
+    # healthy = U-Net train trên Pseudo-mask (pixel 1 = mô lá khỏe)
+    UNET_MASK_MODE: str = os.getenv("UNET_MASK_MODE", "auto")
+    UNET_THRESHOLD: float = float(os.getenv("UNET_THRESHOLD", "0.5"))
+
     # SQLite lưu lịch sử hội thoại Chatbot (SQLChatMessageHistory)
     CHAT_HISTORY_DB_PATH: str = os.getenv(
         "CHAT_HISTORY_DB_PATH",
