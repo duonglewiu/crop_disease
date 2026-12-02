@@ -22,6 +22,7 @@ interface ChatAssistantProps {
   onClose: () => void;
   apiBaseUrl: string;
   sessionId: string;
+  workspaceId?: string;
   networkMode: NetworkMode;
   onSwitchToOnline: () => void;
   diagnosisContext?: ChatDiagnosisContext | null;
@@ -104,6 +105,7 @@ export const ChatAssistant: React.FC<ChatAssistantProps> = ({
   onClose,
   apiBaseUrl,
   sessionId,
+  workspaceId = 'default',
   networkMode,
   onSwitchToOnline,
   diagnosisContext,
@@ -147,7 +149,10 @@ export const ChatAssistant: React.FC<ChatAssistantProps> = ({
     try {
       const response = await fetch(`${apiBaseUrl}/rag/chat/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Workspace-Id': workspaceId,
+        },
         body: JSON.stringify(payload),
       });
 

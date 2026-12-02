@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  BookOpen,
   CheckCircle2,
   Cloud,
   HardDrive,
@@ -15,6 +16,7 @@ import { CameraCapture } from './components/CameraCapture';
 import { DiagnosisCard } from './components/DiagnosisCard';
 import { TreatmentPanel } from './components/TreatmentPanel';
 import { ChatAssistant } from './components/ChatAssistant';
+import { KnowledgeDrawer } from './components/KnowledgeDrawer';
 import { DiagnoseE2EResponse, NetworkMode } from './types/diagnosis';
 
 declare global {
@@ -58,9 +60,33 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showPipeline, setShowPipeline] = useState<boolean>(false);
   const [showChat, setShowChat] = useState<boolean>(false);
+  const [showKnowledge, setShowKnowledge] = useState<boolean>(false);
+  const [workspaceId, setWorkspaceId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('agroscan_workspace_id') || 'default';
+    } catch {
+      return 'default';
+    }
+  });
   const [chatSessionId, setChatSessionId] = useState<string>(
     () => `agro-session-${Date.now()}`
   );
+
+  const handleWorkspaceChange = (nextWs: string) => {
+    const cleaned =
+      nextWs
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^[-_]+|[-_]+$/g, '')
+        .slice(0, 40) || 'default';
+    setWorkspaceId(cleaned);
+    try {
+      localStorage.setItem('agroscan_workspace_id', cleaned);
+    } catch {
+      // Bỏ qua nếu môi trường không hỗ trợ localStorage
+    }
+  };
 
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -91,6 +117,7 @@ export const App: React.FC = () => {
 
       const response = await fetch(`${API_BASE_URL}/diagnose`, {
         method: 'POST',
+        headers: { 'X-Workspace-Id': workspaceId },
         body: formData,
       });
 
@@ -235,6 +262,17 @@ export const App: React.FC = () => {
                 <span>{completedSteps}/10</span>
               </button>
             )}
+
+            {/* Nút mở Kho tài liệu người dùng tách biệt */}
+            <button
+              type="button"
+              onClick={() => setShowKnowledge(true)}
+              aria-label="Mở Kho tài liệu"
+              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-900 transition-colors duration-200"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-violet-700" aria-hidden="true" />
+              <span className="hidden sm:inline">Kho tài liệu</span>
+            </button>
 
             {/* Nút mở Trợ lý Chatbot Nông học (LangChain + Gemini) */}
             <button
@@ -457,11 +495,20 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      <KnowledgeDrawer
+        open={showKnowledge}
+        onClose={() => setShowKnowledge(false)}
+        apiBaseUrl={API_BASE_URL}
+        workspaceId={workspaceId}
+        onWorkspaceChange={handleWorkspaceChange}
+      />
+
       <ChatAssistant
         open={showChat}
         onClose={() => setShowChat(false)}
         apiBaseUrl={API_BASE_URL}
         sessionId={chatSessionId}
+        workspaceId={workspaceId}
         networkMode={networkMode}
         onSwitchToOnline={() => handleModeChange('hybrid')}
         diagnosisContext={

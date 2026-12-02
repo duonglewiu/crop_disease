@@ -330,4 +330,108 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(fetchMock.mock.calls[2][0]).toContain('/rag/chat/history/');
   });
+
+  it('mở ngăn kéo Kho tài liệu người dùng, tải lên, bật/tắt và xóa tài liệu tách biệt với Kho Lõi', async () => {
+    const mockDoc = {
+      doc_id: 'doc_test_123',
+      original_filename: 'quy_trinh_ca_chua_htx.md',
+      file_type: 'md',
+      file_size_bytes: 2048,
+      crop_scope: 'tomato',
+      chunk_count: 3,
+      is_enabled: true,
+      sha256_hash: 'abc123',
+      uploaded_at: '2026-12-02T10:00:00Z',
+    };
+
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          documents: [],
+          total_documents: 0,
+          enabled_documents: 0,
+          total_user_chunks: 0,
+          core_chunks: 3672,
+          user_collection: 'crop_disease_user_uploads_v1',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: 'success',
+          message: "Đã nạp thành công 'quy_trinh_ca_chua_htx.md' (3 đoạn tri thức).",
+          document: mockDoc,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          documents: [mockDoc],
+          total_documents: 1,
+          enabled_documents: 1,
+          total_user_chunks: 3,
+          core_chunks: 3672,
+          user_collection: 'crop_disease_user_uploads_v1',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ...mockDoc, is_enabled: false }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: 'deleted',
+          doc_id: 'doc_test_123',
+          original_filename: 'quy_trinh_ca_chua_htx.md',
+          deleted_chunks: 3,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          documents: [],
+          total_documents: 0,
+          enabled_documents: 0,
+          total_user_chunks: 0,
+          core_chunks: 3672,
+          user_collection: 'crop_disease_user_uploads_v1',
+        }),
+      });
+
+    render(<App />);
+
+    // Mở ngăn kéo Kho tài liệu từ nút Header
+    fireEvent.click(screen.getByRole('button', { name: /Mở Kho tài liệu/i }));
+    expect(
+      screen.getByRole('dialog', { name: /Kho tài liệu người dùng/i })
+    ).toBeInTheDocument();
+
+    // Hiển thị thống kê Kho Lõi (3.672 đoạn)
+    expect(await screen.findByText(/3\.672 đoạn/i)).toBeInTheDocument();
+
+    // Chọn file .md và chọn phân vùng Cà chua
+    const fileInput = document.getElementById('user-knowledge-file-input') as HTMLInputElement;
+    const sampleFile = new File(['# Quy trinh ca chua'], 'quy_trinh_ca_chua_htx.md', {
+      type: 'text/markdown',
+    });
+    fireEvent.change(fileInput, { target: { files: [sampleFile] } });
+    fireEvent.change(screen.getByLabelText(/Phân vùng loài cây áp dụng/i), {
+      target: { value: 'tomato' },
+    });
+
+    // Bấm Tải lên & Nhúng
+    fireEvent.click(screen.getByRole('button', { name: /Tải lên & Nhúng/i }));
+    expect(await screen.findByText('Đang bật')).toBeInTheDocument();
+    expect(screen.getByText('quy_trinh_ca_chua_htx.md')).toBeInTheDocument();
+
+    // Tạm tắt tài liệu
+    fireEvent.click(screen.getByRole('button', { name: /Tắt tài liệu quy_trinh_ca_chua_htx\.md/i }));
+    expect(await screen.findByText('Đang tắt')).toBeInTheDocument();
+
+    // Xóa tài liệu
+    fireEvent.click(screen.getByRole('button', { name: /Xóa tài liệu quy_trinh_ca_chua_htx\.md/i }));
+    expect(await screen.findByText(/Chưa có tài liệu cá nhân nào/i)).toBeInTheDocument();
+  });
 });

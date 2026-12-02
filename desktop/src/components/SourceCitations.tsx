@@ -105,6 +105,9 @@ export const SourceCitations: React.FC<SourceCitationsProps> = ({
 
   const badgeStyle = (region?: string) => {
     if (!region) return 'bg-slate-200/80 text-slate-700';
+    if (region === 'Tài liệu của bạn' || region.toLowerCase() === 'user') {
+      return 'bg-violet-100 text-violet-800 border border-violet-200/80';
+    }
     if (region.startsWith('VN')) return 'bg-emerald-100 text-emerald-800';
     return 'bg-sky-100 text-sky-800';
   };
