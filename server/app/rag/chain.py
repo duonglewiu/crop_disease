@@ -117,7 +117,7 @@ def build_treatment_chain(crop_filter: str, workspace_id: Optional[str] = None) 
     structured_kwargs = {"method": "json_schema"} if provider in ("openrouter", "openai") else {}
     structured_llm = get_chat_model(
         temperature=0.1,
-        max_tokens=700,
+        max_tokens=1600,
     ).with_structured_output(
         TreatmentResponse,
         **structured_kwargs,
