@@ -13,6 +13,12 @@ class TreatmentRequest(BaseModel):
     user_notes: Optional[str] = Field(
         None, example="Trồng trong nhà màng, thời tiết mưa ẩm kéo dài"
     )
+    temperature: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=2.0,
+        description="Ghi đè TREATMENT_TEMPERATURE trong .env cho riêng request này (để trống = dùng mặc định)",
+    )
 
 
 class ChemicalTreatment(BaseModel):
@@ -69,6 +75,12 @@ class ChatRequest(BaseModel):
     diagnosis_context: Optional[DiagnosisContext] = Field(
         None,
         description="Ngữ cảnh kết quả chẩn đoán từ Edge AI (SwinV2 + U-Net) gắn kèm vào hội thoại",
+    )
+    temperature: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=2.0,
+        description="Ghi đè CHAT_TEMPERATURE trong .env cho riêng lượt chat này (để trống = dùng mặc định)",
     )
 
 

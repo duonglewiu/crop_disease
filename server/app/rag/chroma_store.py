@@ -18,11 +18,10 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.retrievers import BaseRetriever
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from langchain_openai import OpenAIEmbeddings
 from pydantic import ConfigDict
 
 from app.core.config import settings
+from app.rag.llm import get_embedding
 
 FlashrankRerank.model_rebuild()
 
@@ -82,57 +81,6 @@ def normalize_crop_scope(raw_crop: Optional[str]) -> Optional[str]:
     if "___" in cleaned:
         cleaned = cleaned.split("___")[0]
     return _CROP_SCOPE_ALIASES.get(cleaned, cleaned if cleaned else None)
-
-
-def build_langchain_embeddings() -> Embeddings:
-    """Khởi tạo Embedding Model chính thức thông qua LangChain (OpenRouter / OpenAI / Google Gemini)."""
-    provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
-
-    if provider == "openrouter":
-        if not settings.OPENROUTER_API_KEY:
-            raise ValueError(
-                "Thiếu OPENROUTER_API_KEY trong cấu hình môi trường cho OpenRouter Embeddings."
-            )
-        emb_model = (settings.EMBEDDING_MODEL_NAME or "openai/text-embedding-3-small").strip()
-        if emb_model.startswith("models/"):
-            emb_model = "openai/text-embedding-3-small"
-        return OpenAIEmbeddings(
-            model=emb_model,
-            api_key=settings.OPENROUTER_API_KEY,
-            base_url=settings.OPENROUTER_BASE_URL,
-            check_embedding_ctx_length=False,
-            default_headers={
-                "HTTP-Referer": settings.OPENROUTER_SITE_URL,
-                "X-Title": settings.OPENROUTER_APP_NAME,
-            },
-        )
-
-    if provider == "openai":
-        if not settings.OPENAI_API_KEY:
-            raise ValueError(
-                "Thiếu OPENAI_API_KEY trong cấu hình môi trường cho OpenAIEmbeddings."
-            )
-        emb_model = (
-            settings.EMBEDDING_MODEL_NAME
-            if "text-embedding" in settings.EMBEDDING_MODEL_NAME
-            else "text-embedding-3-small"
-        )
-        return OpenAIEmbeddings(
-            model=emb_model,
-            api_key=settings.OPENAI_API_KEY,
-        )
-
-    if not settings.GEMINI_API_KEY:
-        raise ValueError(
-            "Thiếu GEMINI_API_KEY trong cấu hình môi trường cho GoogleGenerativeAIEmbeddings."
-        )
-    emb_model = settings.EMBEDDING_MODEL_NAME
-    if not emb_model.startswith("models/"):
-        emb_model = "models/gemini-embedding-001"
-    return GoogleGenerativeAIEmbeddings(
-        model=emb_model,
-        google_api_key=settings.GEMINI_API_KEY,
-    )
 
 
 class HybridFlashrankRetriever(BaseRetriever):
@@ -274,7 +222,7 @@ class ChromaStoreManager:
     @property
     def embedding_fn(self) -> Embeddings:
         if self._embedding_fn is None:
-            self._embedding_fn = build_langchain_embeddings()
+            self._embedding_fn = get_embedding()
         return self._embedding_fn
 
     def _get_reranker(self, top_k: int = 3) -> FlashrankRerank:

@@ -17,6 +17,12 @@ async def lifespan(app: FastAPI):
             print(f"[Startup] ChromaDB đã sẵn sàng với {chroma_manager.get_count()} tài liệu.")
         chroma_manager.warmup()
         print("[Startup] FlashRank Cross-Encoder ONNX đã được nạp sẵn vào RAM.")
+        try:
+            from app.api.v1.endpoints.diagnose import get_onnx_sessions
+            get_onnx_sessions()
+            print("[Startup] SwinV2 (38 lớp) & U-Net EfficientNet-B0 ONNX đã được nạp sẵn vào RAM.")
+        except Exception as onnx_err:
+            print(f"[Startup Info] Chưa nạp trước ONNX: {onnx_err}")
     except Exception as e:
         print(f"[Startup Warning] Không thể nạp tự động Knowledge Base: {e}")
     yield

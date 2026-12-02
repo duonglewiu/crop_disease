@@ -9,9 +9,15 @@ desktop.ini
 
 # Environment variables & secrets
 .env
+env
 .env.local
 .env.*.local
 *.env
+
+# Temporary / reference folders
+new/
+vibe/
+*.data
 
 # Python & Virtual Environments
 __pycache__/

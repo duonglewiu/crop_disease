@@ -22,7 +22,18 @@ services:
       - OPENROUTER_BASE_URL=${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
-      - LLM_MODEL=${LLM_MODEL:-google/gemini-2.5-flash}
+      - LLM_MODEL=${LLM_MODEL:-google/gemini-3.8-flash}
+      - TREATMENT_TEMPERATURE=${TREATMENT_TEMPERATURE:-0.1}
+      - TREATMENT_MAX_TOKENS=${TREATMENT_MAX_TOKENS:-2048}
+      - CHAT_TEMPERATURE=${CHAT_TEMPERATURE:-0.3}
+      - CHAT_MAX_TOKENS=${CHAT_MAX_TOKENS:-500}
+      - REWRITE_TEMPERATURE=${REWRITE_TEMPERATURE:-0.0}
+      - REWRITE_MAX_TOKENS=${REWRITE_MAX_TOKENS:-96}
+      - LLM_TOP_P=${LLM_TOP_P:-0.95}
+      - LLM_DISABLE_THINKING=${LLM_DISABLE_THINKING:-True}
+      - RETRIEVER_TOP_K=${RETRIEVER_TOP_K:-3}
+      - UNET_MASK_MODE=${UNET_MASK_MODE:-disease}
+      - UNET_THRESHOLD=${UNET_THRESHOLD:-0.5}
     volumes:
       - chroma_data:/app/chroma_db
       - ./data/knowledge_base:/app/knowledge_base:ro
