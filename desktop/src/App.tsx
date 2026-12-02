@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   BookOpen,
-  CheckCircle2,
   Cloud,
   HardDrive,
+  History,
   Leaf,
+  LogIn,
+  LogOut,
   MessageSquare,
-  SlidersHorizontal,
+  Shield,
+  User,
   X,
   Zap,
 } from 'lucide-react';
@@ -17,6 +19,10 @@ import { DiagnosisCard } from './components/DiagnosisCard';
 import { TreatmentPanel } from './components/TreatmentPanel';
 import { ChatAssistant } from './components/ChatAssistant';
 import { KnowledgeDrawer } from './components/KnowledgeDrawer';
+import { AuthModal, AuthUserProfile } from './components/AuthModal';
+import { AdminModal } from './components/AdminModal';
+import { HistoryDrawer, SavedDiagnosisRecord } from './components/HistoryDrawer';
+import { exportTreatmentToImage, exportTreatmentToPDF } from './utils/exportTreatment';
 import { DiagnoseE2EResponse, NetworkMode } from './types/diagnosis';
 
 declare global {
@@ -27,18 +33,7 @@ declare global {
   }
 }
 
-const E2E_STEPS = [
-  'Ảnh RGB',
-  'Lọc mờ',
-  'Lọc loài cây',
-  'SwinV2 + TTA',
-  'U-Net %',
-  'Hybrid Router',
-  'SQLite / Vector',
-  'RAG Synthesis',
-  'JSON Output',
-  'UI Report',
-];
+const BLUR_THRESHOLD = 100;
 
 const RAW_API_URL =
   ((import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api/v1').replace(
@@ -53,38 +48,81 @@ export const App: React.FC = () => {
   // Mặc định Tự động (không ép người dùng chọn loài cây trước)
   const [selectedCrop, setSelectedCrop] = useState<string>('');
   const [networkMode, setNetworkMode] = useState<NetworkMode>('hybrid');
-  const [blurThreshold, setBlurThreshold] = useState<number>(100);
   const [userNotes, setUserNotes] = useState<string>('');
 
-  // Progressive disclosure panels (đóng mặc định để giảm nhiễu chữ)
-  const [showSettings, setShowSettings] = useState<boolean>(false);
-  const [showPipeline, setShowPipeline] = useState<boolean>(false);
+  // Các ngăn kéo & hộp thoại
   const [showChat, setShowChat] = useState<boolean>(false);
   const [showKnowledge, setShowKnowledge] = useState<boolean>(false);
-  const [workspaceId, setWorkspaceId] = useState<string>(() => {
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+  const [showAuth, setShowAuth] = useState<boolean>(false);
+  const [showAdmin, setShowAdmin] = useState<boolean>(false);
+  const [historySaved, setHistorySaved] = useState<boolean>(false);
+  const [authToken, setAuthToken] = useState<string | null>(() => {
     try {
-      return localStorage.getItem('agroscan_workspace_id') || 'default';
+      return localStorage.getItem('agroscan_auth_token');
     } catch {
-      return 'default';
+      return null;
     }
   });
+  const [currentUser, setCurrentUser] = useState<AuthUserProfile | null>(null);
   const [chatSessionId, setChatSessionId] = useState<string>(
     () => `agro-session-${Date.now()}`
   );
 
-  const handleWorkspaceChange = (nextWs: string) => {
-    const cleaned =
-      nextWs
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^[-_]+|[-_]+$/g, '')
-        .slice(0, 40) || 'default';
-    setWorkspaceId(cleaned);
+  const fetchMyProfile = useCallback(async (token: string | null) => {
+    if (!token) {
+      setCurrentUser(null);
+      return;
+    }
     try {
-      localStorage.setItem('agroscan_workspace_id', cleaned);
+      const res = await fetch(`${API_BASE_URL}/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setAuthToken(null);
+          setCurrentUser(null);
+          try {
+            localStorage.removeItem('agroscan_auth_token');
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      const profile: AuthUserProfile = await res.json();
+      setCurrentUser(profile);
     } catch {
-      // Bỏ qua nếu môi trường không hỗ trợ localStorage
+      // Giữ trạng thái hiện tại nếu mạng tạm mất
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authToken) {
+      fetchMyProfile(authToken);
+    }
+  }, [authToken, fetchMyProfile]);
+
+  const handleAuthenticated = (token: string, user: AuthUserProfile) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    setChatSessionId(`agro-${user.id}-${Date.now()}`);
+    try {
+      localStorage.setItem('agroscan_auth_token', token);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLogout = () => {
+    setAuthToken(null);
+    setCurrentUser(null);
+    setShowAdmin(false);
+    setChatSessionId(`agro-session-${Date.now()}`);
+    try {
+      localStorage.removeItem('agroscan_auth_token');
+    } catch {
+      // ignore
     }
   };
 
@@ -94,6 +132,169 @@ export const App: React.FC = () => {
   const [fileName, setFileName] = useState<string>('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [e2eResult, setE2eResult] = useState<DiagnoseE2EResponse | null>(null);
+  const [ragLoading, setRagLoading] = useState<boolean>(false);
+  const diagnosisReqIdRef = useRef<number>(0);
+
+  const saveToUserHistory = async (
+    visionData: DiagnoseE2EResponse,
+    ragPlan: any,
+    activeSource: string
+  ) => {
+    if (!authToken || !visionData.classification) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/history`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          crop_name: visionData.classification.crop_name,
+          disease_name: visionData.classification.disease_name,
+          disease_vi: visionData.classification.disease_vi,
+          raw_label: visionData.classification.raw_label,
+          confidence: visionData.classification.confidence,
+          severity_percentage: visionData.segmentation?.severity_percentage ?? 0,
+          severity_level: visionData.segmentation?.severity_level ?? '',
+          active_treatment_source: activeSource,
+          user_notes: userNotes || '',
+          mask_overlay_base64: visionData.segmentation?.mask_overlay_base64 ?? null,
+          offline_treatment: visionData.offline_treatment ?? null,
+          online_rag_treatment: ragPlan ?? null,
+        }),
+      });
+      if (res.ok) {
+        setHistorySaved(true);
+      }
+    } catch {
+      // Không làm gián đoạn trải nghiệm quét lá nếu lưu lịch sử tạm lỗi
+    }
+  };
+
+  const handleLoadHistoryRecord = (rec: SavedDiagnosisRecord) => {
+    setPreviewUrl(rec.mask_overlay_base64 || null);
+    setFileName(`${rec.crop_name} (${rec.disease_name})`);
+    setHistorySaved(true);
+    setE2eResult({
+      status: 'success',
+      workflow_steps_completed: 10,
+      inference_time_ms: 0,
+      network_mode_requested: networkMode,
+      active_treatment_source: rec.active_treatment_source,
+      blur_check: {
+        is_blurry: false,
+        laplacian_variance: 200,
+        threshold: BLUR_THRESHOLD,
+        message: 'Bản ghi được khôi phục từ Lịch sử chẩn đoán.',
+      },
+      classification: {
+        raw_label: rec.raw_label || rec.disease_name,
+        crop_name: rec.crop_name,
+        disease_name: rec.disease_name,
+        disease_vi: rec.disease_vi,
+        confidence: rec.confidence,
+        tta_applied: true,
+        user_crop_filter: rec.crop_name,
+        top_predictions: [
+          {
+            label: rec.raw_label || rec.disease_name,
+            crop_name: rec.crop_name,
+            disease_name: rec.disease_name,
+            disease_vi: rec.disease_vi,
+            confidence: rec.confidence,
+          },
+        ],
+      },
+      segmentation: {
+        severity_percentage: rec.severity_percentage,
+        severity_level: rec.severity_level,
+        lesion_pixels: 0,
+        total_pixels: 65536,
+        mask_overlay_base64: rec.mask_overlay_base64 || '',
+      },
+      offline_treatment: rec.offline_treatment ?? undefined,
+      online_rag_treatment: rec.online_rag_treatment ?? undefined,
+    });
+  };
+
+  const fetchTreatmentPhase2 = async (
+    reqId: number,
+    visionData: DiagnoseE2EResponse,
+    modeOverride: NetworkMode
+  ) => {
+    const cls = visionData.classification;
+    if (!cls) return;
+
+    setRagLoading(true);
+    const payload = {
+      crop_name: cls.crop_name,
+      disease_name: cls.disease_name,
+      severity_percentage: visionData.segmentation?.severity_percentage ?? 0,
+      user_notes: userNotes || 'Chẩn đoán trực tiếp từ ảnh lá cây qua luồng End-to-End',
+    };
+
+    try {
+      let ragPlan = null;
+      let nextSource = visionData.active_treatment_source;
+
+      if (modeOverride === 'hybrid' || modeOverride === 'online') {
+        try {
+          const ragHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (authToken) {
+            ragHeaders.Authorization = `Bearer ${authToken}`;
+          }
+          const res = await fetch(`${API_BASE_URL}/rag/treatment`, {
+            method: 'POST',
+            headers: ragHeaders,
+            body: JSON.stringify(payload),
+          });
+          if (res.ok) {
+            ragPlan = await res.json();
+            nextSource = 'Online FastAPI RAG + ChromaDB Vectorstore';
+          }
+        } catch {
+          // Rơi xuống tầng dự phòng Offline SLM bên dưới nếu Hybrid
+        }
+      }
+
+      if (!ragPlan && (modeOverride === 'offline' || modeOverride === 'hybrid')) {
+        try {
+          const offRes = await fetch(`${API_BASE_URL}/rag/treatment/offline`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (offRes.ok) {
+            ragPlan = await offRes.json();
+            nextSource = 'Offline Local SLM (Ollama + SQLite)';
+          }
+        } catch {
+          // Giữ nguyên phác đồ SQLite tĩnh đã có sẵn từ Pha 1
+        }
+      }
+
+      if (diagnosisReqIdRef.current !== reqId) return;
+      if (ragPlan) {
+        setE2eResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                online_rag_treatment: ragPlan,
+                active_treatment_source: nextSource,
+              }
+            : prev
+        );
+      }
+      // Tự động lưu phác đồ hoàn chỉnh vào lịch sử cá nhân nếu đã đăng nhập
+      void saveToUserHistory(visionData, ragPlan, nextSource);
+    } finally {
+      if (diagnosisReqIdRef.current === reqId) {
+        setRagLoading(false);
+      }
+    }
+  };
 
   const runFullDiagnosis = async (
     fileToUse: File | null = currentFile,
@@ -103,21 +304,30 @@ export const App: React.FC = () => {
   ) => {
     if (!fileToUse) return;
 
+    const reqId = ++diagnosisReqIdRef.current;
     setLoading(true);
+    setRagLoading(false);
+    setHistorySaved(false);
     setErrorMsg(null);
 
     try {
+      // Pha 1 (~2 giây): Chạy nhanh Vision ONNX (SwinV2 38 lớp + U-Net) + SQLite Offline
       const formData = new FormData();
       formData.append('file', fileToUse);
       formData.append('crop_filter', cropOverride);
       formData.append('network_mode', modeOverride);
-      formData.append('blur_threshold', String(blurThreshold));
+      formData.append('blur_threshold', String(BLUR_THRESHOLD));
       formData.append('user_notes', userNotes);
       formData.append('force_analyze', String(forceAnalyze));
+      formData.append('skip_rag', 'true');
 
+      const diagHeaders: Record<string, string> = {};
+      if (authToken) {
+        diagHeaders.Authorization = `Bearer ${authToken}`;
+      }
       const response = await fetch(`${API_BASE_URL}/diagnose`, {
         method: 'POST',
-        headers: { 'X-Workspace-Id': workspaceId },
+        headers: diagHeaders,
         body: formData,
       });
 
@@ -126,7 +336,18 @@ export const App: React.FC = () => {
       }
 
       const data: DiagnoseE2EResponse = await response.json();
+      if (diagnosisReqIdRef.current !== reqId) return;
+
       setE2eResult(data);
+      setLoading(false);
+
+      // Pha 2 (nền, không chặn màn hình): Tự động gọi RAG Online hoặc Ollama Offline để làm giàu phác đồ
+      if (data.status === 'success' && data.classification && !data.online_rag_treatment) {
+        void fetchTreatmentPhase2(reqId, data, modeOverride);
+      } else if (data.status === 'success' && data.classification && data.online_rag_treatment) {
+        void saveToUserHistory(data, data.online_rag_treatment, data.active_treatment_source);
+      }
+      return;
     } catch (apiErr: any) {
       if (window.electronAPI?.diagnoseE2E) {
         try {
@@ -135,7 +356,7 @@ export const App: React.FC = () => {
             imageBuffer: arrayBuffer,
             cropFilter: cropOverride,
             networkMode: modeOverride,
-            blurThreshold,
+            blurThreshold: BLUR_THRESHOLD,
             userNotes,
             forceAnalyze,
           });
@@ -150,7 +371,9 @@ export const App: React.FC = () => {
         );
       }
     } finally {
-      setLoading(false);
+      if (diagnosisReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -183,9 +406,6 @@ export const App: React.FC = () => {
     setErrorMsg(null);
     setChatSessionId(`agro-session-${Date.now()}`);
   };
-
-  const completedSteps = e2eResult?.workflow_steps_completed ?? 0;
-  const isRejectedBlurry = e2eResult?.status === 'rejected_blurry';
 
   return (
     <div className="min-h-screen bg-[#F6FAF7] text-slate-900">
@@ -246,22 +466,16 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            {/* Nút xem tiến trình E2E (Progressive Disclosure) */}
-            {e2eResult && (
-              <button
-                type="button"
-                onClick={() => setShowPipeline((p) => !p)}
-                aria-expanded={showPipeline}
-                aria-label="Xem tiến trình 10 bước E2E"
-                className={`cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border transition-colors duration-200 tabular-nums ${showPipeline
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-              >
-                <Activity className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                <span>{completedSteps}/10</span>
-              </button>
-            )}
+            {/* Nút mở Lịch sử phác đồ đã lưu */}
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              aria-label="Mở Lịch sử phác đồ"
+              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 transition-colors duration-200"
+            >
+              <History className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              <span className="hidden md:inline">Lịch sử</span>
+            </button>
 
             {/* Nút mở Kho tài liệu người dùng tách biệt */}
             <button
@@ -274,6 +488,49 @@ export const App: React.FC = () => {
               <span className="hidden sm:inline">Kho tài liệu</span>
             </button>
 
+            {/* Nút Đăng nhập / Tài khoản + Quản trị Admin */}
+            {currentUser ? (
+              <div className="inline-flex items-center gap-1">
+                {currentUser.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdmin(true)}
+                    aria-label="Mở Quản trị Admin"
+                    className="cursor-pointer inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 transition-colors duration-200"
+                  >
+                    <Shield className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                    <span className="hidden md:inline">Quản trị</span>
+                  </button>
+                )}
+                <span
+                  title={`${currentUser.full_name} (${currentUser.email})`}
+                  className="hidden lg:inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700"
+                >
+                  <User className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span className="max-w-[90px] truncate">{currentUser.username}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Đăng xuất"
+                  aria-label="Đăng xuất"
+                  className="cursor-pointer p-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors duration-200"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAuth(true)}
+                aria-label="Đăng nhập"
+                className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 transition-colors duration-200"
+              >
+                <LogIn className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                <span className="hidden sm:inline">Đăng nhập</span>
+              </button>
+            )}
+
             {/* Nút mở Trợ lý Chatbot Nông học (LangChain + Gemini) */}
             <button
               type="button"
@@ -284,117 +541,8 @@ export const App: React.FC = () => {
               <MessageSquare className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
               <span className="hidden sm:inline">Trợ lý AI</span>
             </button>
-
-            {/* Nút Tùy chỉnh nâng cao */}
-            <button
-              type="button"
-              onClick={() => setShowSettings((p) => !p)}
-              aria-expanded={showSettings}
-              aria-label="Mở tùy chỉnh nâng cao"
-              className={`cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border transition-colors duration-200 ${showSettings
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden md:inline">Tùy chỉnh</span>
-            </button>
           </div>
         </div>
-
-        {/* Ngăn kéo Tùy chỉnh nâng cao (ẩn mặc định) */}
-        {showSettings && (
-          <div className="border-t border-slate-200 bg-slate-50/90 px-4 md:px-6 py-3">
-            <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 w-full md:w-auto">
-                <label
-                  htmlFor="blur-threshold-range"
-                  className="text-xs font-medium text-slate-700 whitespace-nowrap"
-                >
-                  Ngưỡng lọc mờ (σ²): <strong className="tabular-nums">{blurThreshold}</strong>
-                </label>
-                <input
-                  id="blur-threshold-range"
-                  type="range"
-                  min={10}
-                  max={300}
-                  step={10}
-                  value={blurThreshold}
-                  onChange={(e) => setBlurThreshold(Number(e.target.value))}
-                  className="w-36 accent-emerald-700 cursor-pointer"
-                />
-              </div>
-
-              <div className="flex items-center gap-2 w-full md:flex-1 max-w-xl">
-                <label
-                  htmlFor="user-notes-input"
-                  className="text-xs font-medium text-slate-700 whitespace-nowrap"
-                >
-                  Ghi chú thời tiết:
-                </label>
-                <input
-                  id="user-notes-input"
-                  type="text"
-                  value={userNotes}
-                  onChange={(e) => setUserNotes(e.target.value)}
-                  placeholder="VD: Trồng nhà màng, mưa ẩm kéo dài..."
-                  className="flex-1 text-xs px-3 py-1.5 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-                {currentFile && (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => runFullDiagnosis(currentFile, networkMode, false, selectedCrop)}
-                    className="cursor-pointer text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white transition-colors duration-200 disabled:opacity-50"
-                  >
-                    Áp dụng
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                aria-label="Đóng tùy chỉnh"
-                className="cursor-pointer text-slate-500 hover:text-slate-800 p-1 hidden md:block"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Ngăn kéo 10 bước End-to-End (ẩn mặc định, mở khi bấm nút 10/10) */}
-        {showPipeline && e2eResult && (
-          <div className="border-t border-slate-200 bg-white px-4 md:px-6 py-3">
-            <div className="max-w-6xl mx-auto grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-1.5">
-              {E2E_STEPS.map((label, index) => {
-                const stepNum = index + 1;
-                const isDone =
-                  stepNum <= completedSteps && !(isRejectedBlurry && stepNum === 2);
-                const isStoppedHere = isRejectedBlurry && stepNum === 2;
-                return (
-                  <div
-                    key={label}
-                    className={`px-2 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-1 ${isStoppedHere
-                      ? 'bg-rose-50 border-rose-300 text-rose-900 font-semibold'
-                      : isDone
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                        : 'bg-slate-50 border-slate-200 text-slate-400'
-                      }`}
-                  >
-                    <span className="truncate">
-                      {stepNum}. {label}
-                    </span>
-                    {isDone && (
-                      <CheckCircle2 className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Main Content */}
@@ -440,6 +588,23 @@ export const App: React.FC = () => {
                 fileName={fileName}
                 loading={loading}
               />
+
+              <div className="pt-2 border-t border-slate-100">
+                <label
+                  htmlFor="user-notes-input"
+                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                >
+                  Ghi chú thời tiết / canh tác (tùy chọn)
+                </label>
+                <input
+                  id="user-notes-input"
+                  type="text"
+                  value={userNotes}
+                  onChange={(e) => setUserNotes(e.target.value)}
+                  placeholder="VD: Trồng nhà màng, mưa ẩm kéo dài..."
+                  className="w-full text-xs px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
             </div>
           </div>
         ) : (
@@ -461,6 +626,37 @@ export const App: React.FC = () => {
                   onSelectCrop={handleCropChange}
                   compact
                 />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100">
+                <label
+                  htmlFor="user-notes-input"
+                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                >
+                  Ghi chú thời tiết / canh tác
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="user-notes-input"
+                    type="text"
+                    value={userNotes}
+                    onChange={(e) => setUserNotes(e.target.value)}
+                    placeholder="VD: Trồng nhà màng, mưa ẩm kéo dài..."
+                    className="flex-1 text-xs px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                  {currentFile && (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() =>
+                        runFullDiagnosis(currentFile, networkMode, false, selectedCrop)
+                      }
+                      className="cursor-pointer text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white transition-colors duration-200 disabled:opacity-50 shrink-0"
+                    >
+                      Áp dụng
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -484,10 +680,50 @@ export const App: React.FC = () => {
                   offlineTreatment={e2eResult.offline_treatment}
                   onlineRagTreatment={e2eResult.online_rag_treatment}
                   loading={loading}
+                  ragLoading={ragLoading}
+                  historySaved={historySaved}
                   onRefreshRAG={() =>
                     runFullDiagnosis(currentFile, networkMode, false, selectedCrop)
                   }
                   onOpenChat={() => setShowChat(true)}
+                  onExportPDF={() => {
+                    if (!e2eResult.classification) return;
+                    try {
+                      exportTreatmentToPDF({
+                        cropName: e2eResult.classification.crop_name,
+                        diseaseName: e2eResult.classification.disease_name,
+                        diseaseVi: e2eResult.classification.disease_vi,
+                        confidence: e2eResult.classification.confidence,
+                        severityPercentage: e2eResult.segmentation?.severity_percentage ?? 0,
+                        severityLevel: e2eResult.segmentation?.severity_level ?? '',
+                        activeSource: e2eResult.active_treatment_source,
+                        userNotes,
+                        maskOverlayBase64: e2eResult.segmentation?.mask_overlay_base64,
+                        onlineRagTreatment: e2eResult.online_rag_treatment,
+                        offlineTreatment: e2eResult.offline_treatment,
+                      });
+                    } catch (err: any) {
+                      setErrorMsg(err?.message || 'Không thể xuất file PDF.');
+                    }
+                  }}
+                  onExportImage={() => {
+                    if (!e2eResult.classification) return;
+                    exportTreatmentToImage({
+                      cropName: e2eResult.classification.crop_name,
+                      diseaseName: e2eResult.classification.disease_name,
+                      diseaseVi: e2eResult.classification.disease_vi,
+                      confidence: e2eResult.classification.confidence,
+                      severityPercentage: e2eResult.segmentation?.severity_percentage ?? 0,
+                      severityLevel: e2eResult.segmentation?.severity_level ?? '',
+                      activeSource: e2eResult.active_treatment_source,
+                      userNotes,
+                      maskOverlayBase64: e2eResult.segmentation?.mask_overlay_base64,
+                      onlineRagTreatment: e2eResult.online_rag_treatment,
+                      offlineTreatment: e2eResult.offline_treatment,
+                    }).catch((err: any) =>
+                      setErrorMsg(err?.message || 'Không thể xuất hình ảnh PNG.')
+                    );
+                  }}
                 />
               )}
             </div>
@@ -495,12 +731,41 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      <AuthModal
+        open={showAuth}
+        onClose={() => setShowAuth(false)}
+        apiBaseUrl={API_BASE_URL}
+        onAuthenticated={handleAuthenticated}
+      />
+
+      {currentUser?.role === 'admin' && (
+        <AdminModal
+          open={showAdmin}
+          onClose={() => setShowAdmin(false)}
+          apiBaseUrl={API_BASE_URL}
+          authToken={authToken}
+          currentUserId={currentUser.id}
+        />
+      )}
+
+      <HistoryDrawer
+        open={showHistory}
+        onClose={() => setShowHistory(false)}
+        apiBaseUrl={API_BASE_URL}
+        authToken={authToken}
+        currentUser={currentUser}
+        onRequireAuth={() => setShowAuth(true)}
+        onLoadRecord={handleLoadHistoryRecord}
+      />
+
       <KnowledgeDrawer
         open={showKnowledge}
         onClose={() => setShowKnowledge(false)}
         apiBaseUrl={API_BASE_URL}
-        workspaceId={workspaceId}
-        onWorkspaceChange={handleWorkspaceChange}
+        authToken={authToken}
+        currentUser={currentUser}
+        onRequireAuth={() => setShowAuth(true)}
+        onRefreshProfile={() => fetchMyProfile(authToken)}
       />
 
       <ChatAssistant
@@ -508,7 +773,7 @@ export const App: React.FC = () => {
         onClose={() => setShowChat(false)}
         apiBaseUrl={API_BASE_URL}
         sessionId={chatSessionId}
-        workspaceId={workspaceId}
+        authToken={authToken}
         networkMode={networkMode}
         onSwitchToOnline={() => handleModeChange('hybrid')}
         diagnosisContext={

@@ -12,7 +12,7 @@ Tầng điều phối RAG & Chatbot 100% chuẩn LangChain v1 LCEL:
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Generator, List
+from typing import Any, Dict, Generator, List, Optional
 
 from langchain_community.chat_message_histories import SQLChatMessageHistory
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, trim_messages
@@ -108,13 +108,19 @@ def _trim_recent_history(messages: List[BaseMessage], max_messages: int = 4) -> 
 # ==============================================================================
 
 
-def build_treatment_chain(crop_filter: str, workspace_id: str = "default") -> Runnable:
-    """Đồ thị LCEL hoàn chỉnh: Scoped Hybrid Retrieval -> Prompt -> Structured Output."""
+def build_treatment_chain(crop_filter: str, workspace_id: Optional[str] = None) -> Runnable:
+    """Đồ thị LCEL hoàn chỉnh: Scoped Hybrid Retrieval -> Prompt -> Structured Output (json_schema tối ưu tốc độ)."""
     retriever = chroma_manager.get_retriever(
         top_k=3, crop_filter=crop_filter, workspace_id=workspace_id
     )
-    structured_llm = get_chat_model(temperature=0.1).with_structured_output(
-        TreatmentResponse
+    provider = (settings.LLM_PROVIDER or "google_gemini").lower().strip()
+    structured_kwargs = {"method": "json_schema"} if provider in ("openrouter", "openai") else {}
+    structured_llm = get_chat_model(
+        temperature=0.1,
+        max_tokens=700,
+    ).with_structured_output(
+        TreatmentResponse,
+        **structured_kwargs,
     )
 
     return (
@@ -138,7 +144,7 @@ def build_treatment_chain(crop_filter: str, workspace_id: str = "default") -> Ru
 
 
 def generate_treatment_plan(
-    request: TreatmentRequest, workspace_id: str = "default"
+    request: TreatmentRequest, workspace_id: Optional[str] = None
 ) -> TreatmentResponse:
     """Thực thi chuỗi LCEL sinh phác đồ JSON chuẩn `TreatmentResponse`."""
     _ensure_knowledge_indexed()
@@ -314,7 +320,7 @@ def generate_offline_treatment_plan(
 
 
 def build_contextual_retrieval_chain(
-    crop_filter: str | None, workspace_id: str = "default"
+    crop_filter: str | None, workspace_id: Optional[str] = None
 ) -> Runnable:
     """
     Chuỗi LCEL rẽ nhánh viết lại truy vấn + truy xuất phân vùng:
@@ -363,7 +369,7 @@ def build_chatbot_answer_chain() -> Runnable:
 
 
 def _prepare_chat_state(
-    request: ChatRequest, workspace_id: str = "default"
+    request: ChatRequest, workspace_id: Optional[str] = None
 ) -> Dict[str, Any]:
     _ensure_knowledge_indexed()
     history_store = get_sqlite_chat_history(request.session_id)
@@ -388,7 +394,7 @@ def _prepare_chat_state(
 
 
 def chat_with_agronomist(
-    request: ChatRequest, workspace_id: str = "default"
+    request: ChatRequest, workspace_id: Optional[str] = None
 ) -> ChatResponse:
     """Thực thi lượt hỏi đáp Chatbot đa lượt (trả về JSON đầy đủ) và lưu lịch sử SQLite."""
     state = _prepare_chat_state(request, workspace_id=workspace_id)
@@ -408,7 +414,7 @@ def chat_with_agronomist(
 
 
 def stream_chat_with_agronomist(
-    request: ChatRequest, workspace_id: str = "default"
+    request: ChatRequest, workspace_id: Optional[str] = None
 ) -> Generator[str, None, None]:
     """Stream từng token trả lời qua SSE bằng `StrOutputParser()` và lưu lịch sử SQLite."""
     state = _prepare_chat_state(request, workspace_id=workspace_id)

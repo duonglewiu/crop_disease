@@ -19,6 +19,15 @@ async def lifespan(app: FastAPI):
         print("[Startup] FlashRank Cross-Encoder ONNX đã được nạp sẵn vào RAM.")
     except Exception as e:
         print(f"[Startup Warning] Không thể nạp tự động Knowledge Base: {e}")
+
+    # Warmup sẵn 2 mô hình ONNX (SwinV2 38 lớp + U-Net EfficientNet-B0) để ảnh đầu tiên không bị trễ ~4.5s
+    try:
+        from app.api.v1.endpoints.diagnose import get_onnx_sessions
+
+        get_onnx_sessions()
+        print("[Startup] SwinV2 38 lớp & U-Net EfficientNet-B0 ONNX đã được nạp sẵn vào RAM.")
+    except Exception as e:
+        print(f"[Startup Warning] Bỏ qua warmup ONNX: {e}")
     yield
 
 app = FastAPI(

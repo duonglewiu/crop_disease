@@ -197,7 +197,7 @@ class ChromaStoreManager:
         self,
         top_k: int = 3,
         crop_filter: Optional[str] = None,
-        workspace_id: str = "default",
+        workspace_id: Optional[str] = None,
     ) -> BaseRetriever:
         """Trả về `HybridFlashrankRetriever` phân vùng theo loài cây & Workspace (Core Dense + Cached BM25 + User Collection + Rerank)."""
         allowed_scopes = resolve_allowed_scopes(crop_filter)

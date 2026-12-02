@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -55,7 +54,6 @@ function getSeverityMeta(sev: number) {
 
 export const DiagnosisCard: React.FC<DiagnosisCardProps> = ({
   status,
-  inferenceTimeMs,
   originalPreviewUrl,
   blurCheck,
   classification,
@@ -140,8 +138,8 @@ export const DiagnosisCard: React.FC<DiagnosisCardProps> = ({
         </span>
       </div>
 
-      {/* 3 chỉ số cốt lõi gọn gàng */}
-      <div className="grid grid-cols-3 gap-2.5">
+      {/* 2 chỉ số cốt lõi gọn gàng */}
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
           <span className="text-[11px] font-medium text-slate-600 block">Độ tin cậy</span>
           <span className="text-lg font-bold text-slate-900 tabular-nums">
@@ -160,19 +158,6 @@ export const DiagnosisCard: React.FC<DiagnosisCardProps> = ({
               style={{ width: `${Math.max(Math.min(sevPct, 100), sevPct > 0 ? 4 : 0)}%` }}
             />
           </div>
-        </div>
-
-        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-          <span className="text-[11px] font-medium text-slate-600 block">Độ nét &amp; Tốc độ</span>
-          <div className="flex items-center gap-1 mt-0.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-            <span className="text-sm font-bold text-slate-900 tabular-nums">
-              {inferenceTimeMs.toFixed(0)} ms
-            </span>
-          </div>
-          <span className="text-[11px] text-slate-600 tabular-nums">
-            σ² = {blurCheck.laplacian_variance}
-          </span>
         </div>
       </div>
 
