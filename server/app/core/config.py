@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
     OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "90.0"))
 
+    # Kho tài liệu người dùng tải lên tách biệt (Dual-Collection RAG)
+    USER_CHROMA_COLLECTION_NAME: str = os.getenv(
+        "USER_CHROMA_COLLECTION_NAME", "crop_disease_user_uploads_v1"
+    )
+    USER_UPLOADS_DIR: str = os.getenv("USER_UPLOADS_DIR", "./data/user_uploads")
+    USER_MAX_UPLOAD_MB: int = int(os.getenv("USER_MAX_UPLOAD_MB", "20"))
+    USER_MAX_PDF_PAGES: int = int(os.getenv("USER_MAX_PDF_PAGES", "100"))
+
     # SQLite lưu lịch sử hội thoại Chatbot (SQLChatMessageHistory)
     CHAT_HISTORY_DB_PATH: str = os.getenv(
         "CHAT_HISTORY_DB_PATH",

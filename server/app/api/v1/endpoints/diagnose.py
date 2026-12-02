@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import onnxruntime as ort
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from PIL import Image
 
 from app.core.config import settings
@@ -474,6 +474,7 @@ def diagnose_leaf_image(
     blur_threshold: float = Form(100.0, description="Ngưỡng phương sai Laplacian tối thiểu để chấp nhận ảnh"),
     user_notes: str = Form("", description="Ghi chú điều kiện canh tác/thời tiết cho hệ thống RAG"),
     force_analyze: bool = Form(False, description="Bỏ qua chặn ảnh mờ nếu người dùng vẫn muốn ép suy luận"),
+    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
 ):
     """
     Endpoint End-to-End (10 bước) nhận ảnh lá cây từ người dùng:
@@ -544,7 +545,9 @@ def diagnose_leaf_image(
 
     if mode in ("hybrid", "online"):
         try:
-            online_rag_data = generate_treatment_plan(rag_req)
+            online_rag_data = generate_treatment_plan(
+                rag_req, workspace_id=x_workspace_id or "default"
+            )
             active_source = "Online FastAPI RAG + ChromaDB Vectorstore"
         except Exception:
             if mode == "online":

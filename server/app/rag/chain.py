@@ -108,9 +108,11 @@ def _trim_recent_history(messages: List[BaseMessage], max_messages: int = 4) -> 
 # ==============================================================================
 
 
-def build_treatment_chain(crop_filter: str) -> Runnable:
+def build_treatment_chain(crop_filter: str, workspace_id: str = "default") -> Runnable:
     """Đồ thị LCEL hoàn chỉnh: Scoped Hybrid Retrieval -> Prompt -> Structured Output."""
-    retriever = chroma_manager.get_retriever(top_k=3, crop_filter=crop_filter)
+    retriever = chroma_manager.get_retriever(
+        top_k=3, crop_filter=crop_filter, workspace_id=workspace_id
+    )
     structured_llm = get_chat_model(temperature=0.1).with_structured_output(
         TreatmentResponse
     )
@@ -135,7 +137,9 @@ def build_treatment_chain(crop_filter: str) -> Runnable:
     )
 
 
-def generate_treatment_plan(request: TreatmentRequest) -> TreatmentResponse:
+def generate_treatment_plan(
+    request: TreatmentRequest, workspace_id: str = "default"
+) -> TreatmentResponse:
     """Thực thi chuỗi LCEL sinh phác đồ JSON chuẩn `TreatmentResponse`."""
     _ensure_knowledge_indexed()
 
@@ -144,7 +148,9 @@ def generate_treatment_plan(request: TreatmentRequest) -> TreatmentResponse:
         f"mức độ tổn thương {request.severity_percentage}% {request.user_notes or ''}"
     ).strip()
 
-    output = build_treatment_chain(crop_filter=request.crop_name).invoke(
+    output = build_treatment_chain(
+        crop_filter=request.crop_name, workspace_id=workspace_id
+    ).invoke(
         {
             "crop_name": request.crop_name,
             "disease_name": request.disease_name,
@@ -307,14 +313,18 @@ def generate_offline_treatment_plan(
 # ==============================================================================
 
 
-def build_contextual_retrieval_chain(crop_filter: str | None) -> Runnable:
+def build_contextual_retrieval_chain(
+    crop_filter: str | None, workspace_id: str = "default"
+) -> Runnable:
     """
     Chuỗi LCEL rẽ nhánh viết lại truy vấn + truy xuất phân vùng:
     - Nếu có lịch sử hội thoại -> chạy `QUERY_REWRITE_PROMPT | fast_llm | StrOutputParser()`
     - Nếu lượt đầu -> ghép ngữ cảnh 0ms qua `build_turn1_query`
     Sau đó chuyển tiếp truy vấn vào `HybridFlashrankRetriever` và trích xuất `(context, sources)`.
     """
-    retriever = chroma_manager.get_retriever(top_k=3, crop_filter=crop_filter)
+    retriever = chroma_manager.get_retriever(
+        top_k=3, crop_filter=crop_filter, workspace_id=workspace_id
+    )
     rewrite_llm = get_chat_model(temperature=0.0, disable_thinking=True, max_tokens=96)
 
     query_branch = RunnableBranch(
@@ -352,7 +362,9 @@ def build_chatbot_answer_chain() -> Runnable:
     return CHATBOT_QA_PROMPT | llm | StrOutputParser()
 
 
-def _prepare_chat_state(request: ChatRequest) -> Dict[str, Any]:
+def _prepare_chat_state(
+    request: ChatRequest, workspace_id: str = "default"
+) -> Dict[str, Any]:
     _ensure_knowledge_indexed()
     history_store = get_sqlite_chat_history(request.session_id)
     trimmed_history = _trim_recent_history(history_store.messages, max_messages=4)
@@ -360,7 +372,9 @@ def _prepare_chat_state(request: ChatRequest) -> Dict[str, Any]:
         request.diagnosis_context.crop_name if request.diagnosis_context else None
     )
 
-    retrieval_state = build_contextual_retrieval_chain(crop_filter=active_crop).invoke(
+    retrieval_state = build_contextual_retrieval_chain(
+        crop_filter=active_crop, workspace_id=workspace_id
+    ).invoke(
         {
             "question": request.question.strip(),
             "chat_history": trimmed_history,
@@ -373,9 +387,11 @@ def _prepare_chat_state(request: ChatRequest) -> Dict[str, Any]:
     return retrieval_state
 
 
-def chat_with_agronomist(request: ChatRequest) -> ChatResponse:
+def chat_with_agronomist(
+    request: ChatRequest, workspace_id: str = "default"
+) -> ChatResponse:
     """Thực thi lượt hỏi đáp Chatbot đa lượt (trả về JSON đầy đủ) và lưu lịch sử SQLite."""
-    state = _prepare_chat_state(request)
+    state = _prepare_chat_state(request, workspace_id=workspace_id)
     answer_text = build_chatbot_answer_chain().invoke(state).strip()
 
     history_store: SQLChatMessageHistory = state["history_store"]
@@ -391,9 +407,11 @@ def chat_with_agronomist(request: ChatRequest) -> ChatResponse:
     )
 
 
-def stream_chat_with_agronomist(request: ChatRequest) -> Generator[str, None, None]:
+def stream_chat_with_agronomist(
+    request: ChatRequest, workspace_id: str = "default"
+) -> Generator[str, None, None]:
     """Stream từng token trả lời qua SSE bằng `StrOutputParser()` và lưu lịch sử SQLite."""
-    state = _prepare_chat_state(request)
+    state = _prepare_chat_state(request, workspace_id=workspace_id)
 
     meta_payload = json.dumps(
         {

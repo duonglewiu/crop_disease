@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.rag.chain import (
@@ -26,10 +28,13 @@ router = APIRouter()
     response_model=TreatmentResponse,
     tags=["LangChain RAG Treatment"],
 )
-def get_treatment_plan(request: TreatmentRequest):
+def get_treatment_plan(
+    request: TreatmentRequest,
+    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+):
     """Sinh phác đồ điều trị chuẩn JSON qua chuỗi LangChain Structured Output."""
     try:
-        return generate_treatment_plan(request)
+        return generate_treatment_plan(request, workspace_id=x_workspace_id or "default")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi sinh phác đồ LangChain RAG: {str(e)}")
 
@@ -76,10 +81,13 @@ def get_offline_slm_treatment_plan(request: TreatmentRequest):
     response_model=ChatResponse,
     tags=["LangChain Conversational Chatbot"],
 )
-def chat_endpoint(request: ChatRequest):
+def chat_endpoint(
+    request: ChatRequest,
+    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+):
     """Hội thoại đa lượt với Chuyên gia Nông học AI (có Query Rewriting + SQLite Memory)."""
     try:
-        return chat_with_agronomist(request)
+        return chat_with_agronomist(request, workspace_id=x_workspace_id or "default")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi xử lý Chatbot RAG: {str(e)}")
 
@@ -88,11 +96,14 @@ def chat_endpoint(request: ChatRequest):
     "/chat/stream",
     tags=["LangChain Conversational Chatbot"],
 )
-def chat_stream_endpoint(request: ChatRequest):
+def chat_stream_endpoint(
+    request: ChatRequest,
+    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+):
     """Stream câu trả lời trực tiếp từng từ qua Server-Sent Events (SSE)."""
     try:
         return StreamingResponse(
-            stream_chat_with_agronomist(request),
+            stream_chat_with_agronomist(request, workspace_id=x_workspace_id or "default"),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

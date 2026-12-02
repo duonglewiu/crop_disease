@@ -19,25 +19,28 @@ FlashrankRerank.model_rebuild()
 
 
 class HybridFlashrankRetriever(BaseRetriever):
-    """LangChain BaseRetriever kết hợp Dense + Sparse (via `RunnableParallel`) và Cross-Encoder FlashRank."""
+    """LangChain BaseRetriever kết hợp Dual-Collection (Core Dense + Sparse BM25 + User Dense via `RunnableParallel`) và Cross-Encoder FlashRank."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     vector_retriever: BaseRetriever
     bm25_retriever: Optional[BM25Retriever] = None
+    user_vector_retriever: Optional[BaseRetriever] = None
     reranker: FlashrankRerank
     top_k: int = 3
     max_rerank_candidates: int = 6
     rerank_preview_chars: int = 450
 
-    def _merge_candidates(
-        self, dense_docs: List[Document], sparse_docs: List[Document]
-    ) -> List[Document]:
-        """Trộn xen kẽ Dense/Sparse, khử trùng lặp và giới hạn tối đa `max_rerank_candidates`."""
+    def _merge_candidates(self, buckets: List[List[Document]]) -> List[Document]:
+        """Trộn xen kẽ ứng viên từ các nguồn (Core Dense / Core Sparse / User Dense), khử trùng lặp và giới hạn tối đa `max_rerank_candidates`."""
+        non_empty = [b for b in buckets if b]
+        if not non_empty:
+            return []
         merged: List[Document] = []
         seen = set()
-        for i in range(max(len(dense_docs), len(sparse_docs))):
-            for bucket in (dense_docs, sparse_docs):
+        max_len = max(len(b) for b in non_empty)
+        for i in range(max_len):
+            for bucket in non_empty:
                 if i < len(bucket):
                     doc = bucket[i]
                     key = doc.page_content.strip()
@@ -56,18 +59,23 @@ class HybridFlashrankRetriever(BaseRetriever):
     ) -> List[Document]:
         child_cfg = {"callbacks": run_manager.get_child()}
 
+        branches = {"dense": self.vector_retriever}
         if self.bm25_retriever is not None:
-            parallel = RunnableParallel(
-                dense=self.vector_retriever,
-                sparse=self.bm25_retriever,
-            )
-            results = parallel.invoke(query, config=child_cfg)
-            dense_docs, sparse_docs = results["dense"], results["sparse"]
-        else:
-            dense_docs = self.vector_retriever.invoke(query, config=child_cfg)
-            sparse_docs = []
+            branches["sparse"] = self.bm25_retriever
+        if self.user_vector_retriever is not None:
+            branches["user_dense"] = self.user_vector_retriever
 
-        candidates = self._merge_candidates(dense_docs, sparse_docs)
+        if len(branches) > 1:
+            results = RunnableParallel(**branches).invoke(query, config=child_cfg)
+            buckets = [
+                results.get("dense", []),
+                results.get("user_dense", []),
+                results.get("sparse", []),
+            ]
+        else:
+            buckets = [self.vector_retriever.invoke(query, config=child_cfg)]
+
+        candidates = self._merge_candidates(buckets)
         if len(candidates) <= self.top_k:
             return candidates
 

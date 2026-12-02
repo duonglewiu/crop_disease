@@ -194,9 +194,12 @@ class ChromaStoreManager:
         return bm25, doc_count, effective_scopes
 
     def get_retriever(
-        self, top_k: int = 3, crop_filter: Optional[str] = None
+        self,
+        top_k: int = 3,
+        crop_filter: Optional[str] = None,
+        workspace_id: str = "default",
     ) -> BaseRetriever:
-        """Trả về `HybridFlashrankRetriever` phân vùng theo loài cây (Dense + Cached BM25 + Rerank)."""
+        """Trả về `HybridFlashrankRetriever` phân vùng theo loài cây & Workspace (Core Dense + Cached BM25 + User Collection + Rerank)."""
         allowed_scopes = resolve_allowed_scopes(crop_filter)
         candidate_k = max(top_k + 1, 4)
         bm25_retriever, doc_count, effective_scopes = self._get_cached_bm25(
@@ -208,12 +211,23 @@ class ChromaStoreManager:
         if effective_scopes:
             search_kwargs["filter"] = {"crop_scope": {"$in": effective_scopes}}
 
+        # Dual-Collection Retrieval: chỉ kích hoạt User Collection khi Workspace hiện tại có tài liệu đang bật khớp phạm vi
+        from app.rag.user_knowledge import user_knowledge_manager
+
+        user_vector_retriever = user_knowledge_manager.as_scoped_retriever(
+            top_k=max(top_k, 3),
+            allowed_scopes=effective_scopes,
+            workspace_id=workspace_id,
+        )
+        max_candidates = max(top_k * 2 + 2, 8) if user_vector_retriever is not None else max(top_k * 2, 6)
+
         return HybridFlashrankRetriever(
             vector_retriever=self.vectorstore.as_retriever(search_kwargs=search_kwargs),
             bm25_retriever=bm25_retriever,
+            user_vector_retriever=user_vector_retriever,
             reranker=self._get_reranker(top_k=top_k),
             top_k=top_k,
-            max_rerank_candidates=max(top_k * 2, 6),
+            max_rerank_candidates=max_candidates,
         )
 
     def search_similar(
