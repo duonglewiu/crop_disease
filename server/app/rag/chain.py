@@ -10,12 +10,13 @@ Tầng điều phối RAG & Chatbot 100% chuẩn LangChain v1 LCEL:
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Generator, List
 
 from langchain_community.chat_message_histories import SQLChatMessageHistory
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, trim_messages
-from langchain_core.output_parsers import StrOutputParser
+from langchain_core.output_parsers import JsonOutputParser, StrOutputParser
 from langchain_core.runnables import (
     Runnable,
     RunnableBranch,
@@ -32,17 +33,25 @@ from app.rag.formatters import (
     format_diagnosis_context,
     format_docs_with_sources,
 )
-from app.rag.llm import get_chat_model, resolve_llm_model_name
+from app.rag.llm import (
+    get_chat_model,
+    get_offline_chat_model,
+    is_ollama_available,
+    resolve_llm_model_name,
+)
 from app.rag.prompts import (
     CHATBOT_QA_PROMPT,
+    OFFLINE_TREATMENT_PROMPT,
     QUERY_REWRITE_PROMPT,
     TREATMENT_PROMPT,
 )
 from app.schemas.rag import (
+    BiologicalTreatment,
     ChatHistoryResponse,
     ChatMessageItem,
     ChatRequest,
     ChatResponse,
+    ChemicalTreatment,
     TreatmentRequest,
     TreatmentResponse,
 )
@@ -50,9 +59,11 @@ from app.schemas.rag import (
 __all__ = [
     "chat_with_agronomist",
     "clear_chat_history",
+    "generate_offline_treatment_plan",
     "generate_treatment_plan",
     "get_chat_history_messages",
     "get_chat_model",
+    "is_ollama_available",
     "resolve_llm_model_name",
     "stream_chat_with_agronomist",
 ]
@@ -151,6 +162,144 @@ def generate_treatment_plan(request: TreatmentRequest) -> TreatmentResponse:
             dict.fromkeys(doc_sources + (result.source_documents or []))
         )[:4]
     return result
+
+
+def generate_offline_treatment_plan(
+    request: TreatmentRequest,
+    sqlite_record: Dict[str, Any],
+) -> TreatmentResponse:
+    """
+    Giai đoạn 1 Offline Edge AI: Sinh phác đồ động cá nhân hóa theo Severity % & thời tiết
+    bằng Local SLM (Ollama `qwen2.5:1.5b`) neo chặt trên bản ghi SQLite cục bộ (0% Internet).
+    """
+    severity_level = classify_severity_level(request.severity_percentage)
+    phi_days = int(sqlite_record.get("pre_harvest_interval_days") or 0)
+    pathogen_type = str(sqlite_record.get("pathogen_type") or "Unknown")
+    is_healthy = (
+        request.severity_percentage <= 0.0
+        or pathogen_type.lower() == "healthy"
+        or "healthy" in request.disease_name.lower()
+    )
+
+    offline_llm = get_offline_chat_model(
+        temperature=0.15,
+        max_tokens=420,
+        json_mode=True,
+    )
+    offline_chain = OFFLINE_TREATMENT_PROMPT | offline_llm | JsonOutputParser()
+
+    raw = offline_chain.invoke(
+        {
+            "crop_name": sqlite_record.get("crop_name") or request.crop_name,
+            "disease_name": sqlite_record.get("disease_name") or request.disease_name,
+            "disease_vi": sqlite_record.get("vietnamese_name")
+            or sqlite_record.get("disease_vi")
+            or request.disease_name,
+            "severity_percentage": request.severity_percentage,
+            "severity_level": severity_level,
+            "user_notes": request.user_notes or "Không có ghi chú thời tiết bổ sung",
+            "pathogen_type": pathogen_type,
+            "phi_days": phi_days,
+            "sqlite_immediate": sqlite_record.get("immediate_actions")
+            or "Kiểm tra và cách ly lá bệnh.",
+            "sqlite_chemical": sqlite_record.get("chemical_treatment")
+            or "Không sử dụng thuốc hóa học.",
+            "sqlite_biological": sqlite_record.get("biological_treatment")
+            or "Áp dụng biện pháp sinh học tăng đề kháng.",
+            "sqlite_preventive": sqlite_record.get("preventive_measures")
+            or "Giữ vườn thông thoáng và thăm đồng định kỳ.",
+        }
+    )
+
+    if not isinstance(raw, dict):
+        raise ValueError("Ollama SLM không trả về JSON object hợp lệ.")
+
+    # Chuẩn hóa an toàn & khóa PHI theo bản ghi SQLite chuẩn (chống ảo giác ở SLM 1.5B)
+    raw_actions = raw.get("immediate_actions") or []
+    immediate_actions = [str(a).strip() for a in raw_actions if str(a).strip()]
+    if not immediate_actions:
+        immediate_actions = [
+            str(sqlite_record.get("immediate_actions") or "Theo dõi và vệ sinh tán lá.")
+        ]
+
+    chemical_treatments: List[ChemicalTreatment] = []
+    if not is_healthy and phi_days > 0:
+        for item in raw.get("chemical_treatments") or []:
+            if isinstance(item, dict):
+                active = str(item.get("active_ingredient") or "").strip()
+                prod = str(item.get("product_name") or active).strip()
+                dosage = str(item.get("dosage") or sqlite_record.get("chemical_treatment") or "").strip()
+                raw_phi = item.get("pre_harvest_interval_days")
+                phi_match = re.search(r"\d+", str(raw_phi)) if raw_phi is not None else None
+                parsed_phi = int(phi_match.group()) if phi_match else phi_days
+                if active or prod:
+                    chemical_treatments.append(
+                        ChemicalTreatment(
+                            active_ingredient=active or prod,
+                            product_name=prod or active,
+                            dosage=dosage or "Theo hướng dẫn trên nhãn sản phẩm.",
+                            pre_harvest_interval_days=max(parsed_phi, phi_days),
+                        )
+                    )
+        if not chemical_treatments and sqlite_record.get("chemical_treatment"):
+            chemical_treatments.append(
+                ChemicalTreatment(
+                    active_ingredient="Theo phác đồ chuẩn SQLite",
+                    product_name="Thuốc BVTV khuyến nghị (SQLite Offline)",
+                    dosage=str(sqlite_record["chemical_treatment"]),
+                    pre_harvest_interval_days=phi_days,
+                )
+            )
+
+    bio_treatments: List[BiologicalTreatment] = []
+    for item in raw.get("biological_treatments") or []:
+        if isinstance(item, dict):
+            method = str(item.get("method") or "Biện pháp sinh học").strip()
+            desc = str(item.get("description") or "").strip()
+            if desc:
+                bio_treatments.append(BiologicalTreatment(method=method, description=desc))
+        elif isinstance(item, str) and item.strip():
+            bio_treatments.append(
+                BiologicalTreatment(method="Biện pháp sinh học", description=item.strip())
+            )
+    if not bio_treatments:
+        bio_treatments.append(
+            BiologicalTreatment(
+                method="Biện pháp sinh học (SQLite)",
+                description=str(
+                    sqlite_record.get("biological_treatment")
+                    or "Phun chế phẩm Trichoderma / Bacillus subtilis."
+                ),
+            )
+        )
+
+    raw_prev = raw.get("prevention_guidelines") or []
+    prevention_guidelines = [str(p).strip() for p in raw_prev if str(p).strip()]
+    if not prevention_guidelines:
+        prevention_guidelines = [
+            str(
+                sqlite_record.get("preventive_measures")
+                or "Giữ thông thoáng vườn và luân canh cây trồng."
+            )
+        ]
+
+    disease_key = sqlite_record.get("disease_name") or request.disease_name
+    return TreatmentResponse(
+        crop_name=str(raw.get("crop_name") or request.crop_name),
+        disease_name=str(
+            raw.get("disease_name")
+            or sqlite_record.get("vietnamese_name")
+            or request.disease_name
+        ),
+        severity_level=severity_level,
+        immediate_actions=immediate_actions[:4],
+        chemical_treatments=chemical_treatments[:3],
+        biological_treatments=bio_treatments[:3],
+        prevention_guidelines=prevention_guidelines[:4],
+        source_documents=[
+            f"[Offline SLM | {settings.OLLAMA_MODEL}] SQLite ({disease_key}) — Cá nhân hóa theo Severity {request.severity_percentage:.1f}%"
+        ],
+    )
 
 
 # ==============================================================================

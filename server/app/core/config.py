@@ -43,6 +43,14 @@ class Settings(BaseSettings):
     )
     LLM_MODEL: str = os.getenv("LLM_MODEL", "gemini-3.8-flash")
 
+    # Local Edge SLM (Ollama Offline - không cần Internet)
+    OFFLINE_LLM_ENABLED: bool = (
+        os.getenv("OFFLINE_LLM_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+    )
+    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
+    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "90.0"))
+
     # SQLite lưu lịch sử hội thoại Chatbot (SQLChatMessageHistory)
     CHAT_HISTORY_DB_PATH: str = os.getenv(
         "CHAT_HISTORY_DB_PATH",

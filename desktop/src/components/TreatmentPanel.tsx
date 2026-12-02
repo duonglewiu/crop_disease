@@ -30,6 +30,7 @@ interface TreatmentPanelProps {
 }
 
 export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
+  activeSource,
   networkMode,
   offlineTreatment,
   onlineRagTreatment,
@@ -39,14 +40,15 @@ export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'rag' | 'sqlite'>('rag');
   const [showSources, setShowSources] = useState(false);
+  const isOfflineSlm = /offline\s+local\s+slm|ollama/i.test(activeSource || '');
 
   useEffect(() => {
-    if (networkMode === 'offline' || !onlineRagTreatment) {
+    if (!onlineRagTreatment || (networkMode === 'offline' && !isOfflineSlm)) {
       setActiveTab('sqlite');
     } else {
       setActiveTab('rag');
     }
-  }, [networkMode, onlineRagTreatment]);
+  }, [networkMode, onlineRagTreatment, isOfflineSlm]);
 
   return (
     <section
@@ -70,7 +72,7 @@ export const TreatmentPanel: React.FC<TreatmentPanelProps> = ({
               }`}
             >
               <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>RAG Online</span>
+              <span>{isOfflineSlm ? 'Edge SLM Offline' : 'RAG Online'}</span>
             </button>
             <button
               type="button"

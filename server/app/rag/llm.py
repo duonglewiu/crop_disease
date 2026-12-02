@@ -4,6 +4,7 @@ Factory khởi tạo LangChain BaseChatModel và Embeddings thống nhất cho �
 """
 
 from typing import Optional
+import urllib.request
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -75,6 +76,41 @@ def get_chat_model(
         google_api_key=settings.GEMINI_API_KEY,
         temperature=temperature,
     )
+
+
+def is_ollama_available(timeout: float = 1.2) -> bool:
+    """Kiểm tra nhanh dịch vụ Ollama cục bộ đang chạy (trả về ngay trong < 1.2s nếu tắt)."""
+    if not settings.OFFLINE_LLM_ENABLED:
+        return False
+    models_url = f"{settings.OLLAMA_BASE_URL.rstrip('/')}/models"
+    try:
+        req = urllib.request.Request(models_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def get_offline_chat_model(
+    temperature: float = 0.15,
+    max_tokens: Optional[int] = 420,
+    json_mode: bool = False,
+) -> BaseChatModel:
+    """Khởi tạo LangChain ChatOpenAI kết nối trực tiếp Ollama Local SLM (100% Offline, tối ưu RAM 8GB)."""
+    kwargs: dict = {
+        "model": settings.OLLAMA_MODEL,
+        "api_key": "ollama",
+        "base_url": settings.OLLAMA_BASE_URL,
+        "temperature": temperature,
+        "timeout": settings.OLLAMA_TIMEOUT_SECONDS,
+        "max_retries": 0,
+        "extra_body": {"options": {"num_ctx": 2048}},
+    }
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    if json_mode:
+        kwargs["model_kwargs"] = {"response_format": {"type": "json_object"}}
+    return ChatOpenAI(**kwargs)
 
 
 def build_langchain_embeddings() -> Embeddings:

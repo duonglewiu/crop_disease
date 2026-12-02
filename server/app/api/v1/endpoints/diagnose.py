@@ -11,7 +11,12 @@ import onnxruntime as ort
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image
 
-from app.rag.chain import generate_treatment_plan
+from app.core.config import settings
+from app.rag.chain import (
+    generate_offline_treatment_plan,
+    generate_treatment_plan,
+    is_ollama_available,
+)
 from app.schemas.diagnose import (
     BlurAnalysisResult,
     ClassificationResult,
@@ -419,27 +424,39 @@ def query_offline_sqlite(crop_name: str, disease_name: str) -> OfflineSQLiteTrea
                 (disease_name, search_pattern),
             )
             row = cur.fetchone()
+        if not row and "healthy" in disease_name.lower():
+            cur.execute(
+                "SELECT * FROM DiseaseTreatments WHERE LOWER(crop_name) = 'healthy' LIMIT 1"
+            )
+            row = cur.fetchone()
         if not row:
             return OfflineSQLiteTreatment(found=False)
 
-        # Trích xuất số ngày cách ly PHI từ cột chemical_treatment nếu có
-        phi_days = 7
+        # Ưu tiên đọc trực tiếp cột số nguyên pre_harvest_interval_days chuẩn hóa trong SQLite
+        row_keys = set(row.keys())
         chem_text = row["chemical_treatment"] or ""
-        if "PHI" in chem_text:
-            try:
-                import re
-                match = re.search(r"PHI\)?:\s*(\d+)", chem_text)
-                if match:
-                    phi_days = int(match.group(1))
-            except Exception:
-                pass
+        if "pre_harvest_interval_days" in row_keys and row["pre_harvest_interval_days"] is not None:
+            phi_days = int(row["pre_harvest_interval_days"])
+        elif (row["pathogen_type"] or "").lower() == "healthy":
+            phi_days = 0
+        else:
+            phi_days = 7
+            if "PHI" in chem_text:
+                try:
+                    import re
+
+                    match = re.search(r"PHI\)?:\s*(\d+)", chem_text)
+                    if match:
+                        phi_days = int(match.group(1))
+                except Exception:
+                    pass
 
         return OfflineSQLiteTreatment(
             found=True,
             crop_name=row["crop_name"],
             disease_name=row["disease_name"],
             disease_vi=row["vietnamese_name"],
-            severity_threshold=15.0 if row["severity_level"] != "Nhẹ" else 5.0,
+            severity_threshold=0.0 if (row["pathogen_type"] or "").lower() == "healthy" else (15.0 if row["severity_level"] != "Nhẹ" else 5.0),
             chemical_treatment=chem_text,
             biological_treatment=row["biological_treatment"],
             preventive_measures=row["preventive_measures"],
@@ -509,25 +526,51 @@ def diagnose_leaf_image(
         is_healthy_leaf=is_healthy,
     )
 
-    # Bước 6-9: Hybrid Network Router (Offline SQLite vs Online RAG ChromaDB)
+    # Bước 6-9: Bộ định tuyến 3 tầng thích ứng:
+    #   Tầng 1: Cloud OpenRouter RAG (Online / Hybrid)
+    #   Tầng 2: Local Edge SLM Ollama (qwen2.5:1.5b) neo trên SQLite 42 bản ghi (Offline / Fallback)
+    #   Tầng 3: Static SQLite Database thuần (khi không có mạng lẫn chưa bật Ollama)
     mode = (network_mode or "hybrid").lower().strip()
     offline_data = query_offline_sqlite(classification.crop_name, classification.disease_name)
     online_rag_data = None
     active_source = "Offline SQLite Database (disease_treatments.db)"
 
+    rag_req = TreatmentRequest(
+        crop_name=classification.crop_name,
+        disease_name=classification.disease_name,
+        severity_percentage=segmentation.severity_percentage,
+        user_notes=user_notes or "Chẩn đoán trực tiếp từ ảnh lá cây qua luồng End-to-End",
+    )
+
     if mode in ("hybrid", "online"):
         try:
-            rag_req = TreatmentRequest(
-                crop_name=classification.crop_name,
-                disease_name=classification.disease_name,
-                severity_percentage=segmentation.severity_percentage,
-                user_notes=user_notes or "Chẩn đoán trực tiếp từ ảnh lá cây qua luồng End-to-End",
-            )
             online_rag_data = generate_treatment_plan(rag_req)
             active_source = "Online FastAPI RAG + ChromaDB Vectorstore"
         except Exception:
             if mode == "online":
-                active_source = "Fallback Offline SQLite (Online RAG Error)"
+                active_source = "Fallback Offline (Online RAG Error)"
+
+    # Tầng 2: Khi người dùng chọn chế độ Offline hoặc Cloud RAG mất kết nối -> dùng Local Ollama SLM + SQLite
+    if online_rag_data is None and offline_data.found and is_ollama_available():
+        try:
+            sqlite_dict = {
+                "crop_name": offline_data.crop_name,
+                "disease_name": offline_data.disease_name,
+                "vietnamese_name": offline_data.disease_vi,
+                "pathogen_type": "Healthy" if is_healthy else "Pathogen",
+                "pre_harvest_interval_days": offline_data.pre_harvest_interval_days or 0,
+                "immediate_actions": (
+                    f"Xử lý theo mức độ tổn thương {segmentation.severity_percentage:.1f}% "
+                    f"({segmentation.severity_level})."
+                ),
+                "chemical_treatment": offline_data.chemical_treatment or "",
+                "biological_treatment": offline_data.biological_treatment or "",
+                "preventive_measures": offline_data.preventive_measures or "",
+            }
+            online_rag_data = generate_offline_treatment_plan(rag_req, sqlite_dict)
+            active_source = f"Offline Local SLM (Ollama {settings.OLLAMA_MODEL} + SQLite)"
+        except Exception as exc:
+            print(f"[Offline Ollama Warning] Fallback về SQLite tĩnh: {exc}", flush=True)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return DiagnoseE2EResponse(
