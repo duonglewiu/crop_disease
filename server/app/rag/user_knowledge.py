@@ -568,5 +568,63 @@ class UserKnowledgeManager:
             search_kwargs={"k": max(top_k, 3), "filter": {"$and": conditions}}
         )
 
+    def ingest_to_core(
+        self,
+        filename: str,
+        content: bytes,
+        crop_scope: str = "general",
+        region: str = "VN",
+        source_provider: str = "Quản trị viên AgroScan AI",
+    ) -> Dict[str, Any]:
+        """
+        Chỉ dành cho Admin: Kiểm định file (.pdf/.docx/.md/.txt), tách đoạn và nhúng trực tiếp
+        vào Kho Tri thức Lõi (`crop_disease_openrouter_v3`) cho toàn bộ người dùng cùng tra cứu.
+        """
+        ext = self._validate_file_bytes(filename, content)
+        norm_scope = normalize_crop_scope(crop_scope) or "general"
+        norm_region = (region or "VN").strip()[:20] or "VN"
+        core_doc_id = f"core_{uuid.uuid4().hex[:12]}"
+        safe_name = _sanitize_filename(filename)
+        stored_filename = f"{core_doc_id}_{safe_name}"
+        uploaded_at = datetime.now(timezone.utc).isoformat()
+
+        repo_root = Path(__file__).resolve().parents[3]
+        core_upload_dir = (repo_root / "data" / "knowledge_base" / "admin_uploads").resolve()
+        core_upload_dir.mkdir(parents=True, exist_ok=True)
+        file_path = core_upload_dir / stored_filename
+
+        file_path.write_bytes(content)
+        try:
+            chunks = self._extract_and_split_chunks(
+                file_path=file_path,
+                ext=ext,
+                doc_id=core_doc_id,
+                original_filename=Path(filename).name,
+                crop_scope=norm_scope,
+                uploaded_at=uploaded_at,
+                workspace_id="core",
+            )
+            # Đổi metadata sang chuẩn Kho Lõi (hiển thị badge VN/US chuẩn, không gắn nhãn user_uploaded)
+            for chunk in chunks:
+                chunk.metadata["source_tier"] = "core_verified"
+                chunk.metadata["region"] = norm_region
+                chunk.metadata["source_provider"] = source_provider
+                chunk.metadata.pop("workspace_id", None)
+
+            added = chroma_manager.add_core_documents(chunks, id_prefix=core_doc_id)
+        except Exception:
+            if file_path.exists():
+                file_path.unlink(missing_ok=True)
+            raise
+
+        return {
+            "doc_id": core_doc_id,
+            "original_filename": Path(filename).name,
+            "crop_scope": norm_scope,
+            "region": norm_region,
+            "added_chunks": added,
+            "total_core_chunks": chroma_manager.get_count(),
+        }
+
 
 user_knowledge_manager = UserKnowledgeManager()

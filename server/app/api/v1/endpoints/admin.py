@@ -5,11 +5,12 @@ API Quản trị Hệ thống (chỉ dành cho vai trò `admin`):
 - POST  /api/v1/admin/knowledge/reindex-core : Nạp lại Kho Tri thức Lõi (Core Collection)
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from app.core.auth import require_admin, user_auth_manager
 from app.rag.chroma_store import chroma_manager
+from app.rag.user_knowledge import UploadValidationError, user_knowledge_manager
 from app.schemas.auth import (
     AdminUserListResponse,
     AdminUserUpdateRequest,
@@ -67,6 +68,43 @@ async def admin_update_user(
             detail=f"Không tìm thấy người dùng với mã '{user_id}'.",
         )
     return updated
+
+
+@router.post("/knowledge/upload-core")
+async def admin_upload_to_core(
+    file: UploadFile = File(...),
+    crop_scope: str = Form("general"),
+    region: str = Form("VN"),
+    admin: UserProfile = Depends(require_admin),
+):
+    """Chỉ Admin: Tải tài liệu chuẩn (.pdf, .docx, .md, .txt) và nhúng trực tiếp vào Kho Tri thức Lõi."""
+    filename = file.filename or ""
+    raw_bytes = await file.read()
+    try:
+        result = await run_in_threadpool(
+            user_knowledge_manager.ingest_to_core,
+            filename,
+            raw_bytes,
+            crop_scope,
+            region,
+            f"Kho Lõi (Admin: {admin.username})",
+        )
+    except UploadValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Không thể nạp tài liệu vào Kho Lõi: {exc}",
+        )
+
+    return {
+        "status": "success",
+        "message": (
+            f"Đã bổ sung '{result['original_filename']}' ({result['added_chunks']} đoạn) "
+            f"vào Kho Tri thức Lõi (tổng: {result['total_core_chunks']} đoạn)."
+        ),
+        **result,
+    }
 
 
 @router.post("/knowledge/reindex-core")

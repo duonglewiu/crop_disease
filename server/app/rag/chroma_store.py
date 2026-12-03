@@ -156,6 +156,20 @@ class ChromaStoreManager:
         self.invalidate_caches()
         return total_docs
 
+    def add_core_documents(self, documents: List[Document], id_prefix: str) -> int:
+        """Bổ sung trực tiếp các chunks đã kiểm định vào Kho Tri thức Lõi (không xóa 3.672 chunks cũ) và làm mới BM25."""
+        if not documents:
+            return 0
+        batch_size = 100
+        for start_idx in range(0, len(documents), batch_size):
+            batch_docs = documents[start_idx : start_idx + batch_size]
+            batch_ids = [
+                f"{id_prefix}_c{i}" for i in range(start_idx, start_idx + len(batch_docs))
+            ]
+            self._add_batch_with_retry(batch_docs, batch_ids)
+        self.invalidate_caches()
+        return len(documents)
+
     def get_all_documents(self, allowed_scopes: Optional[List[str]] = None) -> List[Document]:
         """Truy xuất danh sách Document trong Chroma (có lọc `crop_scope`) để dựng chỉ mục BM25."""
         where_filter = {"crop_scope": {"$in": allowed_scopes}} if allowed_scopes else None
