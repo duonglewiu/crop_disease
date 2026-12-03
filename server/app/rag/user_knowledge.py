@@ -288,20 +288,42 @@ class UserKnowledgeManager:
         content: bytes,
         crop_scope: str = "general",
         workspace_id: str = "default",
+        max_files: Optional[int] = None,
+        max_storage_mb: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Kiểm duyệt 6 quy chuẩn, tách đoạn, nhúng vector vào collection riêng theo workspace_id và lưu SQLite registry."""
+        """Kiểm duyệt 6 quy chuẩn + Quota theo chủ sở hữu (owner_id), nhúng vào collection riêng và lưu SQLite."""
         norm_ws = normalize_workspace_id(workspace_id)
         ext = self._validate_file_bytes(filename, content)
         sha256_hash = hashlib.sha256(content).hexdigest()
 
         with self._connect_db() as conn:
+            # Kiểm tra hạn mức Quota (số tệp & tổng dung lượng MB) trước khi gọi Embedding API
+            usage = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(file_size_bytes), 0) AS total_bytes FROM UserDocuments WHERE workspace_id = ?",
+                (norm_ws,),
+            ).fetchone()
+            used_files = int(usage["cnt"]) if usage else 0
+            used_bytes = int(usage["total_bytes"]) if usage else 0
+
+            if max_files is not None and used_files >= max_files:
+                raise UploadValidationError(
+                    f"Bạn đã đạt hạn mức tối đa {max_files} tệp tài liệu. Hãy xóa bớt tệp cũ hoặc liên hệ Quản trị viên để nâng hạn mức.",
+                    status_code=413,
+                )
+            if max_storage_mb is not None and (used_bytes + len(content)) > max_storage_mb * 1024 * 1024:
+                used_mb = used_bytes / (1024 * 1024)
+                raise UploadValidationError(
+                    f"Vượt hạn mức dung lượng lưu trữ ({used_mb:.1f} MB / {max_storage_mb} MB). Hãy xóa bớt tài liệu cũ hoặc nâng hạn mức.",
+                    status_code=413,
+                )
+
             dup = conn.execute(
                 "SELECT original_filename FROM UserDocuments WHERE workspace_id = ? AND sha256_hash = ?",
                 (norm_ws, sha256_hash),
             ).fetchone()
             if dup:
                 raise UploadValidationError(
-                    f"Tài liệu này đã tồn tại trong không gian '{norm_ws}' (trùng nội dung với '{dup['original_filename']}').",
+                    f"Tài liệu này đã tồn tại trong kho của bạn (trùng nội dung với '{dup['original_filename']}').",
                     status_code=409,
                 )
 
@@ -523,9 +545,11 @@ class UserKnowledgeManager:
         self,
         top_k: int = 3,
         allowed_scopes: Optional[List[str]] = None,
-        workspace_id: str = "default",
+        workspace_id: Optional[str] = None,
     ) -> Optional[BaseRetriever]:
-        """Trả về Vector Retriever cho kho user theo đúng workspace_id (hoặc None ngay lập tức nếu chưa có tài liệu nào bật)."""
+        """Trả về Vector Retriever cho kho riêng của chủ sở hữu (trả về None ngay nếu là khách chưa đăng nhập hoặc chưa có tài liệu bật)."""
+        if not workspace_id:
+            return None
         norm_ws = normalize_workspace_id(workspace_id)
         enabled_ids = self.get_enabled_doc_ids(
             allowed_scopes=allowed_scopes, workspace_id=norm_ws
@@ -543,6 +567,64 @@ class UserKnowledgeManager:
         return self.vectorstore.as_retriever(
             search_kwargs={"k": max(top_k, 3), "filter": {"$and": conditions}}
         )
+
+    def ingest_to_core(
+        self,
+        filename: str,
+        content: bytes,
+        crop_scope: str = "general",
+        region: str = "VN",
+        source_provider: str = "Quản trị viên AgroScan AI",
+    ) -> Dict[str, Any]:
+        """
+        Chỉ dành cho Admin: Kiểm định file (.pdf/.docx/.md/.txt), tách đoạn và nhúng trực tiếp
+        vào Kho Tri thức Lõi (`crop_disease_openrouter_v3`) cho toàn bộ người dùng cùng tra cứu.
+        """
+        ext = self._validate_file_bytes(filename, content)
+        norm_scope = normalize_crop_scope(crop_scope) or "general"
+        norm_region = (region or "VN").strip()[:20] or "VN"
+        core_doc_id = f"core_{uuid.uuid4().hex[:12]}"
+        safe_name = _sanitize_filename(filename)
+        stored_filename = f"{core_doc_id}_{safe_name}"
+        uploaded_at = datetime.now(timezone.utc).isoformat()
+
+        repo_root = Path(__file__).resolve().parents[3]
+        core_upload_dir = (repo_root / "data" / "knowledge_base" / "admin_uploads").resolve()
+        core_upload_dir.mkdir(parents=True, exist_ok=True)
+        file_path = core_upload_dir / stored_filename
+
+        file_path.write_bytes(content)
+        try:
+            chunks = self._extract_and_split_chunks(
+                file_path=file_path,
+                ext=ext,
+                doc_id=core_doc_id,
+                original_filename=Path(filename).name,
+                crop_scope=norm_scope,
+                uploaded_at=uploaded_at,
+                workspace_id="core",
+            )
+            # Đổi metadata sang chuẩn Kho Lõi (hiển thị badge VN/US chuẩn, không gắn nhãn user_uploaded)
+            for chunk in chunks:
+                chunk.metadata["source_tier"] = "core_verified"
+                chunk.metadata["region"] = norm_region
+                chunk.metadata["source_provider"] = source_provider
+                chunk.metadata.pop("workspace_id", None)
+
+            added = chroma_manager.add_core_documents(chunks, id_prefix=core_doc_id)
+        except Exception:
+            if file_path.exists():
+                file_path.unlink(missing_ok=True)
+            raise
+
+        return {
+            "doc_id": core_doc_id,
+            "original_filename": Path(filename).name,
+            "crop_scope": norm_scope,
+            "region": norm_region,
+            "added_chunks": added,
+            "total_core_chunks": chroma_manager.get_count(),
+        }
 
 
 user_knowledge_manager = UserKnowledgeManager()

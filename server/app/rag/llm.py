@@ -6,6 +6,8 @@ Factory khởi tạo LangChain BaseChatModel và Embeddings thống nhất cho �
 from typing import Optional
 import urllib.request
 
+import httpx
+
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
@@ -53,8 +55,11 @@ def get_chat_model(
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
-        if disable_thinking and ("gemini-2.5" in model_name or "gemini-3" in model_name):
-            kwargs["extra_body"] = {"reasoning": {"effort": "none"}}
+        if disable_thinking:
+            if "gemini-2.5" in model_name:
+                kwargs["extra_body"] = {"reasoning": {"effort": "none"}}
+            elif "gemini-3" in model_name:
+                kwargs["extra_body"] = {"reasoning": {"effort": "minimal", "exclude": True}}
         return ChatOpenAI(**kwargs)
 
     if provider == "openai":
@@ -79,13 +84,14 @@ def get_chat_model(
 
 
 def is_ollama_available(timeout: float = 1.2) -> bool:
-    """Kiểm tra nhanh dịch vụ Ollama cục bộ đang chạy (trả về ngay trong < 1.2s nếu tắt)."""
+    """Kiểm tra nhanh dịch vụ Ollama cục bộ đang chạy (bỏ qua system proxy cho 127.0.0.1)."""
     if not settings.OFFLINE_LLM_ENABLED:
         return False
     models_url = f"{settings.OLLAMA_BASE_URL.rstrip('/')}/models"
     try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(models_url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -96,7 +102,7 @@ def get_offline_chat_model(
     max_tokens: Optional[int] = 420,
     json_mode: bool = False,
 ) -> BaseChatModel:
-    """Khởi tạo LangChain ChatOpenAI kết nối trực tiếp Ollama Local SLM (100% Offline, tối ưu RAM 8GB)."""
+    """Khởi tạo LangChain ChatOpenAI kết nối trực tiếp Ollama Local SLM (100% Offline, bỏ qua HTTP_PROXY cho 127.0.0.1)."""
     kwargs: dict = {
         "model": settings.OLLAMA_MODEL,
         "api_key": "ollama",
@@ -104,6 +110,7 @@ def get_offline_chat_model(
         "temperature": temperature,
         "timeout": settings.OLLAMA_TIMEOUT_SECONDS,
         "max_retries": 0,
+        "http_client": httpx.Client(trust_env=False, timeout=settings.OLLAMA_TIMEOUT_SECONDS),
         "extra_body": {"options": {"num_ctx": 2048}},
     }
     if max_tokens is not None:

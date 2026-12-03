@@ -8,11 +8,13 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import onnxruntime as ort
-from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 
+from app.core.auth import get_optional_current_user
 from app.core.class_labels import load_class_list
 from app.core.config import settings
+from app.schemas.auth import UserProfile
 from app.rag.chain import (
     generate_offline_treatment_plan,
     generate_treatment_plan,
@@ -527,10 +529,10 @@ def query_offline_sqlite(crop_name: str, disease_name: str, raw_label: str = "")
             crop_name=row["crop_name"],
             disease_name=row["disease_name"],
             disease_vi=row["vietnamese_name"],
-            severity_threshold=row["severity_threshold"],
-            chemical_treatment=row["chemical_treatment"],
-            biological_treatment=row["biological_treatment"],
-            preventive_measures=row["preventive_measures"],
+            severity_threshold=row["severity_threshold"] if "severity_threshold" in row_keys else 15.0,
+            chemical_treatment=row["chemical_treatment"] if "chemical_treatment" in row_keys else None,
+            biological_treatment=row["biological_treatment"] if "biological_treatment" in row_keys else None,
+            preventive_measures=row["preventive_measures"] if "preventive_measures" in row_keys else None,
             pre_harvest_interval_days=row["pre_harvest_interval_days"] if "pre_harvest_interval_days" in row_keys else None,
         )
     finally:
@@ -545,7 +547,8 @@ def diagnose_leaf_image(
     blur_threshold: float = Form(100.0, description="Ngưỡng phương sai Laplacian tối thiểu để chấp nhận ảnh"),
     user_notes: str = Form("", description="Ghi chú điều kiện canh tác/thời tiết cho hệ thống RAG"),
     force_analyze: bool = Form(False, description="Bỏ qua chặn ảnh mờ nếu người dùng vẫn muốn ép suy luận"),
-    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+    skip_rag: bool = Form(False, description="True = chỉ chạy Vision ONNX + SQLite Offline (~2s) để Frontend hiển thị 2 pha và tự tải RAG nền"),
+    current_user: Optional[UserProfile] = Depends(get_optional_current_user),
 ):
     """
     Endpoint End-to-End (10 bước) nhận ảnh lá cây từ người dùng:
@@ -619,10 +622,13 @@ def diagnose_leaf_image(
         user_notes=user_notes or "Chẩn đoán trực tiếp từ ảnh lá cây qua luồng End-to-End",
     )
 
-    if mode in ("hybrid", "online"):
+    is_skip_rag = skip_rag if isinstance(skip_rag, bool) else bool(getattr(skip_rag, "default", False))
+
+    if not is_skip_rag and mode in ("hybrid", "online"):
         try:
+            owner_id = current_user.id if current_user else None
             online_rag_data = generate_treatment_plan(
-                rag_req, workspace_id=x_workspace_id or "default"
+                rag_req, workspace_id=owner_id
             )
             active_source = "Online FastAPI RAG + ChromaDB Vectorstore"
         except Exception as exc:
@@ -631,7 +637,7 @@ def diagnose_leaf_image(
                 active_source = "Fallback Offline (Online RAG Error)"
 
     # Tầng 2: Khi chọn chế độ Offline hoặc Cloud RAG mất kết nối -> Local Ollama SLM + SQLite
-    if online_rag_data is None and offline_data.found and is_ollama_available():
+    if not is_skip_rag and online_rag_data is None and offline_data.found and is_ollama_available():
         try:
             sqlite_dict = {
                 "crop_name": offline_data.crop_name,

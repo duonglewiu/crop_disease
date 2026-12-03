@@ -1,7 +1,10 @@
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+
+from app.core.auth import get_optional_current_user
+from app.schemas.auth import UserProfile
 
 from app.rag.chain import (
     chat_with_agronomist,
@@ -30,11 +33,12 @@ router = APIRouter()
 )
 def get_treatment_plan(
     request: TreatmentRequest,
-    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+    current_user: Optional[UserProfile] = Depends(get_optional_current_user),
 ):
-    """Sinh phác đồ điều trị chuẩn JSON qua chuỗi LangChain Structured Output."""
+    """Sinh phác đồ điều trị chuẩn JSON qua chuỗi LangChain Structured Output (tự lọc theo owner_id nếu đã đăng nhập)."""
     try:
-        return generate_treatment_plan(request, workspace_id=x_workspace_id or "default")
+        owner_id = current_user.id if current_user else None
+        return generate_treatment_plan(request, workspace_id=owner_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi sinh phác đồ LangChain RAG: {str(e)}")
 
@@ -83,11 +87,12 @@ def get_offline_slm_treatment_plan(request: TreatmentRequest):
 )
 def chat_endpoint(
     request: ChatRequest,
-    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+    current_user: Optional[UserProfile] = Depends(get_optional_current_user),
 ):
-    """Hội thoại đa lượt với Chuyên gia Nông học AI (có Query Rewriting + SQLite Memory)."""
+    """Hội thoại đa lượt với Chuyên gia Nông học AI (có Query Rewriting + SQLite Memory + lọc theo owner_id)."""
     try:
-        return chat_with_agronomist(request, workspace_id=x_workspace_id or "default")
+        owner_id = current_user.id if current_user else None
+        return chat_with_agronomist(request, workspace_id=owner_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi xử lý Chatbot RAG: {str(e)}")
 
@@ -98,12 +103,13 @@ def chat_endpoint(
 )
 def chat_stream_endpoint(
     request: ChatRequest,
-    x_workspace_id: Optional[str] = Header(default="default", alias="X-Workspace-Id"),
+    current_user: Optional[UserProfile] = Depends(get_optional_current_user),
 ):
     """Stream câu trả lời trực tiếp từng từ qua Server-Sent Events (SSE)."""
     try:
+        owner_id = current_user.id if current_user else None
         return StreamingResponse(
-            stream_chat_with_agronomist(request, workspace_id=x_workspace_id or "default"),
+            stream_chat_with_agronomist(request, workspace_id=owner_id),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

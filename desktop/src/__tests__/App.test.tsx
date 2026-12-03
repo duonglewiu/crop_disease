@@ -137,10 +137,9 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
     const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
     expect(emojiRegex.test(container.textContent || '')).toBe(false);
 
-    // Mở ngăn kéo Tùy chỉnh bằng 1 click (Progressive Disclosure)
-    fireEvent.click(screen.getByRole('button', { name: /Mở tùy chỉnh nâng cao/i }));
-    expect(screen.getByLabelText(/Ngưỡng lọc mờ/i)).toBeInTheDocument();
+    // Ô ghi chú thời tiết gọn gàng đặt trực tiếp dưới khung chọn ảnh, không có nút Tùy chỉnh/10-10 rườm rà
     expect(screen.getByLabelText(/Ghi chú thời tiết/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Mở tùy chỉnh nâng cao/i })).not.toBeInTheDocument();
   });
 
   it('thực hiện chẩn đoán chỉ với 1 lần nhấn mẫu thử và hiển thị đầy đủ kết quả + chi tiết mở rộng', async () => {
@@ -185,9 +184,9 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /Nguồn trích dẫn Vector DB/i }));
     expect(screen.getByText(/agricultural_guidelines\.md/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Xem tiến trình 10 bước E2E/i }));
-    expect(screen.getByText(/1\. Ảnh RGB/i)).toBeInTheDocument();
-    expect(screen.getByText(/10\. UI Report/i)).toBeInTheDocument();
+    // Có đủ 2 nút Xuất PDF và Xuất ảnh PNG trong TreatmentPanel
+    expect(screen.getByRole('button', { name: /Xuất phác đồ PDF/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Xuất phác đồ ảnh PNG/i })).toBeInTheDocument();
   });
 
   it('từ chối ảnh mờ ở bước 2 và hỗ trợ nút Vẫn tiếp tục phân tích', async () => {
@@ -331,7 +330,22 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
     expect(fetchMock.mock.calls[2][0]).toContain('/rag/chat/history/');
   });
 
-  it('mở ngăn kéo Kho tài liệu người dùng, tải lên, bật/tắt và xóa tài liệu tách biệt với Kho Lõi', async () => {
+  it('đăng nhập JWT, mở ngăn kéo Kho tài liệu người dùng, tải lên, bật/tắt và xóa tài liệu tách biệt với Kho Lõi', async () => {
+    localStorage.clear();
+    const mockUser = {
+      id: 'u_test_farmer',
+      email: 'farmer@example.com',
+      username: 'farmer1',
+      full_name: 'Nông dân A',
+      role: 'user' as const,
+      max_storage_mb: 50,
+      max_files: 10,
+      is_active: true,
+      created_at: '2026-12-03T00:00:00Z',
+      used_files: 0,
+      used_storage_mb: 0,
+      used_chunks: 0,
+    };
     const mockDoc = {
       doc_id: 'doc_test_123',
       original_filename: 'quy_trinh_ca_chua_htx.md',
@@ -344,74 +358,85 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
       uploaded_at: '2026-12-02T10:00:00Z',
     };
 
-    fetchMock
-      .mockResolvedValueOnce({
+    let currentDocs: any[] = [];
+    fetchMock.mockImplementation(async (url: string, opts?: any) => {
+      const method = (opts?.method || 'GET').toUpperCase();
+      if (url.includes('/auth/login')) {
+        return {
+          ok: true,
+          json: async () => ({
+            access_token: 'mock-jwt-token',
+            token_type: 'bearer',
+            expires_in_minutes: 1440,
+            user: mockUser,
+          }),
+        };
+      }
+      if (url.includes('/auth/me')) {
+        return { ok: true, json: async () => mockUser };
+      }
+      if (url.includes('/knowledge/upload') && method === 'POST') {
+        currentDocs = [mockDoc];
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            message: "Đã nạp thành công 'quy_trinh_ca_chua_htx.md' (3 đoạn tri thức).",
+            document: mockDoc,
+          }),
+        };
+      }
+      if (url.includes('/knowledge/documents/') && method === 'PATCH') {
+        currentDocs = [{ ...mockDoc, is_enabled: false }];
+        return { ok: true, json: async () => currentDocs[0] };
+      }
+      if (url.includes('/knowledge/documents/') && method === 'DELETE') {
+        currentDocs = [];
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'deleted',
+            doc_id: 'doc_test_123',
+            original_filename: 'quy_trinh_ca_chua_htx.md',
+            deleted_chunks: 3,
+          }),
+        };
+      }
+      return {
         ok: true,
         json: async () => ({
-          documents: [],
-          total_documents: 0,
-          enabled_documents: 0,
-          total_user_chunks: 0,
+          documents: currentDocs,
+          total_documents: currentDocs.length,
+          enabled_documents: currentDocs.filter((d) => d.is_enabled).length,
+          total_user_chunks: currentDocs.reduce((a, d) => a + d.chunk_count, 0),
           core_chunks: 3672,
           user_collection: 'crop_disease_user_uploads_v1',
         }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          status: 'success',
-          message: "Đã nạp thành công 'quy_trinh_ca_chua_htx.md' (3 đoạn tri thức).",
-          document: mockDoc,
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          documents: [mockDoc],
-          total_documents: 1,
-          enabled_documents: 1,
-          total_user_chunks: 3,
-          core_chunks: 3672,
-          user_collection: 'crop_disease_user_uploads_v1',
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ ...mockDoc, is_enabled: false }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          status: 'deleted',
-          doc_id: 'doc_test_123',
-          original_filename: 'quy_trinh_ca_chua_htx.md',
-          deleted_chunks: 3,
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          documents: [],
-          total_documents: 0,
-          enabled_documents: 0,
-          total_user_chunks: 0,
-          core_chunks: 3672,
-          user_collection: 'crop_disease_user_uploads_v1',
-        }),
-      });
+      };
+    });
 
     render(<App />);
 
-    // Mở ngăn kéo Kho tài liệu từ nút Header
+    // 1. Chưa đăng nhập -> mở Kho tài liệu thấy màn hình yêu cầu đăng nhập
     fireEvent.click(screen.getByRole('button', { name: /Mở Kho tài liệu/i }));
     expect(
-      screen.getByRole('dialog', { name: /Kho tài liệu người dùng/i })
+      screen.getByText(/Cần đăng nhập để quản lý Kho tài liệu riêng/i)
     ).toBeInTheDocument();
 
-    // Hiển thị thống kê Kho Lõi (3.672 đoạn)
+    // 2. Đăng nhập qua AuthModal
+    fireEvent.click(screen.getByRole('button', { name: /Đăng nhập \/ Đăng ký ngay/i }));
+    fireEvent.change(screen.getByLabelText(/Email hoặc tên đăng nhập/i), {
+      target: { value: 'farmer1' },
+    });
+    fireEvent.change(screen.getByLabelText(/Mật khẩu/i), {
+      target: { value: 'secret123' },
+    });
+    fireEvent.submit(screen.getByLabelText(/Mật khẩu/i).closest('form')!);
+
+    // 3. Sau đăng nhập -> hiển thị thống kê Kho Lõi (3.672 đoạn) & Hạn mức
     expect(await screen.findByText(/3\.672 đoạn/i)).toBeInTheDocument();
 
-    // Chọn file .md và chọn phân vùng Cà chua
+    // 4. Chọn file .md và tải lên
     const fileInput = document.getElementById('user-knowledge-file-input') as HTMLInputElement;
     const sampleFile = new File(['# Quy trinh ca chua'], 'quy_trinh_ca_chua_htx.md', {
       type: 'text/markdown',
@@ -421,17 +446,17 @@ describe('AgroScan AI Redesigned UI/UX & E2E Flows', () => {
       target: { value: 'tomato' },
     });
 
-    // Bấm Tải lên & Nhúng
     fireEvent.click(screen.getByRole('button', { name: /Tải lên & Nhúng/i }));
     expect(await screen.findByText('Đang bật')).toBeInTheDocument();
     expect(screen.getByText('quy_trinh_ca_chua_htx.md')).toBeInTheDocument();
 
-    // Tạm tắt tài liệu
+    // 5. Tạm tắt tài liệu
     fireEvent.click(screen.getByRole('button', { name: /Tắt tài liệu quy_trinh_ca_chua_htx\.md/i }));
     expect(await screen.findByText('Đang tắt')).toBeInTheDocument();
 
-    // Xóa tài liệu
+    // 6. Xóa tài liệu
     fireEvent.click(screen.getByRole('button', { name: /Xóa tài liệu quy_trinh_ca_chua_htx\.md/i }));
     expect(await screen.findByText(/Chưa có tài liệu cá nhân nào/i)).toBeInTheDocument();
+    localStorage.clear();
   });
 });

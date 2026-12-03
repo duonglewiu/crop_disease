@@ -59,6 +59,17 @@ class Settings(BaseSettings):
     USER_MAX_UPLOAD_MB: int = int(os.getenv("USER_MAX_UPLOAD_MB", "20"))
     USER_MAX_PDF_PAGES: int = int(os.getenv("USER_MAX_PDF_PAGES", "100"))
 
+    # Quản lý người dùng & Xác thực JWT (SQLite Users + bcrypt + RBAC)
+    JWT_SECRET_KEY: str = os.getenv(
+        "JWT_SECRET_KEY", "agroscan-edge-ai-dev-secret-change-in-prod-2026"
+    )
+    JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
+    JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
+    DEFAULT_USER_MAX_STORAGE_MB: int = int(os.getenv("DEFAULT_USER_MAX_STORAGE_MB", "50"))
+    DEFAULT_USER_MAX_FILES: int = int(os.getenv("DEFAULT_USER_MAX_FILES", "10"))
+    DEFAULT_ADMIN_EMAIL: str = os.getenv("DEFAULT_ADMIN_EMAIL", "admin@agroscan.ai")
+    DEFAULT_ADMIN_PASSWORD: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin123")
+
     # Edge AI Vision Models (SwinV2 38 lớp + U-Net EfficientNet-B0)
     # auto    = Tự động nhận diện (logits ngoài [0,1] -> mask vết bệnh thật; [0,1] -> pseudo-mask cũ)
     # disease = U-Net train trên Ground-Truth mask (pixel 1 = vết bệnh)
