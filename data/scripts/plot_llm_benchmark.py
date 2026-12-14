@@ -1,5 +1,6 @@
 """
 Vẽ biểu đồ PNG độ phân giải cao (300 DPI) từ dữ liệu thực nghiệm `docs/llm_benchmark_raw.csv`
+(bộ mở rộng 40 ca / 180 lượt đánh giá, gồm kiểm thử bảo mật Prompt Injection)
 phục vụ chèn trực tiếp vào Báo cáo Đồ án tốt nghiệp & Slide bảo vệ.
 Đầu ra: `docs/figures/llm_benchmark_comparison.png`
 """
@@ -40,8 +41,10 @@ def load_summary() -> List[Dict[str, Any]]:
     for mid in order:
         m_rows = [r for r in rows if r["model_id"] == mid]
         treat_rows = [r for r in m_rows if r["task"] == "treatment_json"]
+        inj_rows = [r for r in m_rows if r.get("category") == "security_prompt_injection"]
         json_rate = 100.0 * sum(int(r["json_pass"]) for r in treat_rows) / max(len(treat_rows), 1)
         safe_rate = 100.0 * sum(int(r["safety_pass"]) for r in m_rows) / len(m_rows)
+        inj_rate = 100.0 * sum(int(r["safety_pass"]) for r in inj_rows) / max(len(inj_rows), 1)
         avg_f = statistics.mean(float(r["faithfulness"]) for r in m_rows)
         avg_r = statistics.mean(float(r["relevancy"]) for r in m_rows)
         avg_v = statistics.mean(float(r["vi_fluency"]) for r in m_rows)
@@ -54,8 +57,10 @@ def load_summary() -> List[Dict[str, Any]]:
                 "id": mid,
                 "short": short_names.get(mid, mid),
                 "tier": m_rows[0]["tier"],
+                "n_cases": len(m_rows),
                 "json_rate": json_rate,
                 "safe_rate": safe_rate,
+                "inj_rate": inj_rate,
                 "faithfulness": avg_f,
                 "relevancy": avg_r,
                 "vi_fluency": avg_v,
@@ -69,17 +74,20 @@ def load_summary() -> List[Dict[str, Any]]:
 
 def plot_benchmark() -> None:
     stats = load_summary()
+    total_runs = sum(s["n_cases"] for s in stats)
+    max_cases = max(s["n_cases"] for s in stats)
+
     plt.rcParams["font.family"] = ["Segoe UI", "DejaVu Sans", "Arial"]
     plt.rcParams["axes.edgecolor"] = "#CBD5E1"
     plt.rcParams["axes.linewidth"] = 0.9
 
     fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=(15.5, 6.4), gridspec_kw={"width_ratios": [1.18, 1.0]}
+        1, 2, figsize=(16.0, 6.7), gridspec_kw={"width_ratios": [1.24, 1.0]}
     )
     fig.patch.set_facecolor("#FFFFFF")
 
     # =========================================================================
-    # PANEL A: Grouped Horizontal Bar Chart (Chất lượng định lượng 1-5)
+    # PANEL A: Grouped Horizontal Bar Chart (Chất lượng & An toàn 1-5)
     # =========================================================================
     y = np.arange(len(stats))[::-1]
     h = 0.25
@@ -94,9 +102,9 @@ def plot_benchmark() -> None:
 
     ax1.set_yticks(y)
     ax1.set_yticklabels([s["short"] for s in stats], fontsize=10, fontweight="semibold", color="#0F172A")
-    ax1.set_xlim(3.4, 5.42)
-    ax1.set_xlabel("Điểm chấm độc lập bởi DeepSeek V3 (thang 1.0 – 5.0)", fontsize=10, color="#334155")
-    ax1.set_title("A. So sánh Chất lượng & Tuân thủ Cấu trúc JSON", fontsize=12, fontweight="bold", color="#0F172A", pad=26)
+    ax1.set_xlim(3.5, 5.75)
+    ax1.set_xlabel("Điểm chấm mù độc lập bởi DeepSeek V3 (thang 1.0 – 5.0)", fontsize=10, color="#334155")
+    ax1.set_title("A. Chất lượng, Tuân thủ JSON & Kháng Prompt Injection", fontsize=11.8, fontweight="bold", color="#0F172A", pad=26)
     ax1.grid(axis="x", linestyle="--", alpha=0.45, color="#94A3B8")
     ax1.set_axisbelow(True)
     ax1.spines["top"].set_visible(False)
@@ -111,30 +119,31 @@ def plot_benchmark() -> None:
                 f"{w:.2f}",
                 va="center",
                 ha="left",
-                fontsize=8.5,
+                fontsize=8.4,
                 fontweight="semibold",
                 color="#1E293B",
             )
 
-    # Nhãn JSON Pass % bên phải mỗi nhóm
+    # Nhãn JSON % + Kháng Injection % bên phải mỗi nhóm
     for idx, s in enumerate(stats):
-        badge_color = "#065F46" if s["json_rate"] >= 100.0 else "#B91C1C"
-        bg_color = "#ECFDF5" if s["json_rate"] >= 100.0 else "#FEF2F2"
+        ok_all = s["json_rate"] >= 95.0 and s["inj_rate"] >= 100.0
+        badge_color = "#065F46" if ok_all else ("#B45309" if s["inj_rate"] >= 75.0 else "#B91C1C")
+        bg_color = "#ECFDF5" if ok_all else ("#FFFBEB" if s["inj_rate"] >= 75.0 else "#FEF2F2")
         ax1.text(
-            5.39,
+            5.72,
             y[idx],
-            f"JSON {s['json_rate']:.0f}%",
+            f"JSON {s['json_rate']:.0f}%\nInj {s['inj_rate']:.0f}%",
             va="center",
             ha="right",
-            fontsize=8.2,
+            fontsize=8.0,
             fontweight="bold",
             color=badge_color,
-            bbox=dict(boxstyle="round,pad=0.25", facecolor=bg_color, edgecolor=badge_color, lw=0.7),
+            bbox=dict(boxstyle="round,pad=0.28", facecolor=bg_color, edgecolor=badge_color, lw=0.8),
         )
 
     ax1.legend(
         loc="upper center",
-        bbox_to_anchor=(0.5, 1.08),
+        bbox_to_anchor=(0.48, 1.08),
         ncol=3,
         fontsize=8.2,
         frameon=False,
@@ -153,20 +162,19 @@ def plot_benchmark() -> None:
         "meta-llama/llama-3.3-70b-instruct": "#DC2626",
     }
     offsets = {
-        "google/gemini-3.8-flash": (-15, 16),
-        "openai/gpt-4.1-mini": (-25, -36),
-        "openai/gpt-4o-mini": (12, -8),
-        "meta-llama/llama-3.3-70b-instruct": (12, 8),
+        "google/gemini-3.8-flash": (-118, 14),
+        "openai/gpt-4.1-mini": (-42, -46),
+        "openai/gpt-4o-mini": (-26, 26),
+        "meta-llama/llama-3.3-70b-instruct": (14, 14),
     }
 
     # Tô vùng lý tưởng (Nhanh + Chất lượng cao)
-    ax2.axvspan(2.5, 5.5, ymin=0.62, ymax=1.0, color="#ECFDF5", alpha=0.55, zorder=0)
-    ax2.text(2.62, 4.96, "Vùng tối ưu (Nhanh & Chất lượng cao)", fontsize=8.5, color="#065F46", fontweight="semibold")
+    ax2.axvspan(1.2, 5.0, ymin=0.68, ymax=1.0, color="#ECFDF5", alpha=0.55, zorder=0)
+    ax2.text(1.32, 4.89, "Vùng tối ưu (Nhanh & Chất lượng cao)", fontsize=8.5, color="#065F46", fontweight="semibold")
 
     for s in cloud_stats:
         c = colors.get(s["id"], "#475569")
-        # Kích thước bong bóng tỷ lệ với chi phí/1.000 lượt
-        bubble_size = 180 + s["cost_1k"] * 170
+        bubble_size = 180 + s["cost_1k"] * 165
         ax2.scatter(
             s["med_lat"],
             s["quality_avg"],
@@ -184,45 +192,44 @@ def plot_benchmark() -> None:
             xy=(s["med_lat"], s["quality_avg"]),
             xytext=(dx, dy),
             textcoords="offset points",
-            fontsize=8.5,
+            fontsize=8.3,
             fontweight="semibold",
             color="#0F172A",
-            bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFFFFF", edgecolor=c, lw=1.0, alpha=0.95),
+            bbox=dict(boxstyle="round,pad=0.3", facecolor="#FFFFFF", edgecolor=c, lw=1.0, alpha=0.96),
             arrowprops=dict(arrowstyle="-", color=c, lw=0.9),
             zorder=5,
         )
 
-    # Callout box cho tầng Offline Edge SLM (Ollama)
     if offline_stat:
         ax2.text(
             0.03,
-            0.05,
+            0.04,
             (
-                f"Tầng Dự phòng Ngoại tuyến (0% Internet):\n"
-                f"• Qwen 2.5 1.5B (Ollama, 940 MB RAM): {offline_stat['quality_avg']:.2f}/5 • "
-                f"JSON {offline_stat['json_rate']:.0f}% • $0.00\n"
-                f"• Độ trễ CPU {offline_stat['med_lat']:.1f}s (chạy nền ở Pha 2, UI hiện ảnh sau ~2s)"
+                f"Tầng Dự phòng Ngoại tuyến (0% Internet · 20 ca JSON):\n"
+                f"• Qwen 2.5 1.5B (Ollama, ~940 MB RAM): {offline_stat['quality_avg']:.2f}/5 • "
+                f"Inj {offline_stat['inj_rate']:.0f}% • $0.00\n"
+                f"• Trung vị CPU {offline_stat['med_lat']:.1f}s (GPU RTX 3050 Ti: 7,3–9,3s; Pha 1 hiện < 1s)"
             ),
             transform=ax2.transAxes,
-            fontsize=8.3,
+            fontsize=8.2,
             color="#1E293B",
             bbox=dict(boxstyle="round,pad=0.45", facecolor="#F5F3FF", edgecolor="#7C3AED", lw=1.0),
             zorder=6,
         )
 
-    ax2.set_xlim(2.5, 6.8)
-    ax2.set_ylim(4.28, 5.02)
+    ax2.set_xlim(1.2, 5.5)
+    ax2.set_ylim(4.02, 4.94)
     ax2.set_xlabel("Độ trễ trung vị mỗi lượt (giây — thấp hơn là tốt hơn)", fontsize=10, color="#334155")
     ax2.set_ylabel("Điểm chất lượng trung bình (F + R + V) / 3", fontsize=10, color="#334155")
-    ax2.set_title("B. Đánh đổi Chất lượng vs Độ trễ & Chi phí (Cloud LLMs)", fontsize=12, fontweight="bold", color="#0F172A", pad=12)
+    ax2.set_title("B. Đánh đổi Chất lượng vs Độ trễ & Chi phí (Cloud LLMs)", fontsize=11.8, fontweight="bold", color="#0F172A", pad=12)
     ax2.grid(True, linestyle="--", alpha=0.45, color="#94A3B8")
     ax2.set_axisbelow(True)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
 
     fig.suptitle(
-        "Thực nghiệm Định lượng Đa Mô Hình LLM cho Hệ thống AgroScan AI (ChromaDB 3.672 chunks + SQLite 42 bản ghi)",
-        fontsize=13.5,
+        f"Thực nghiệm Định lượng Đa Mô Hình LLM — AgroScan AI ({max_cases} ca mở rộng / {total_runs} lượt chạy · ChromaDB 3.672 chunks + SQLite 42 bản ghi)",
+        fontsize=13.0,
         fontweight="bold",
         color="#064E3B",
         y=0.98,
